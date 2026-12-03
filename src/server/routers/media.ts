@@ -51,9 +51,13 @@ export const MAX_LIKES = 5;
 // The two aggregates have no placeholder, so bind order is unchanged. Exported
 // so the playlist router can include the same columns.
 export const LIKE_COUNT_EXPR =
+  // like_count is THIS user's rating and can be -1 (a dislike — see setLike).
+  // The community aggregates below count positive ratings only, so a dislike is
+  // a personal signal that never drags the shown community average negative or
+  // counts its owner as a "rater".
   'COALESCE((SELECT count FROM media_likes WHERE media_item_id = m.id AND user_id = ?), 0) AS like_count, ' +
-  '(SELECT AVG(count) FROM media_likes WHERE media_item_id = m.id) AS like_avg, ' +
-  '(SELECT COUNT(*) FROM media_likes WHERE media_item_id = m.id) AS like_raters';
+  '(SELECT AVG(count) FROM media_likes WHERE media_item_id = m.id AND count > 0) AS like_avg, ' +
+  '(SELECT COUNT(*) FROM media_likes WHERE media_item_id = m.id AND count > 0) AS like_raters';
 
 interface SearchRow extends MediaRow {
   vec_similarity: number;
@@ -81,6 +85,8 @@ const sortSchema = z.enum([
   'likes',                   // this user's 1–5 rating
   'likes-all',               // summed likes across all users
   'views',                   // total views across all users
+  'viewed',                  // this user's most-recently-VIEWED first
+  'rated',                   // this user's most-recently-RATED first
 ]).optional();
 
 // Resolution-tier expression, keyed off the SHORTER side so portrait phone
@@ -116,6 +122,8 @@ const filterShape = z.object({
    *  filter by what's SAID vs what's SEEN. */
   mentioned: z.array(z.string()).optional(),
   minLikes: z.number().int().min(1).max(MAX_LIKES).optional(),
+  /** Drop items THIS user disliked (the mutually-exclusive -1 rating). */
+  excludeDisliked: z.boolean().optional(),
   watched: watchedSchema,
   /** UUID of a person (from `people`) — limits results to items where at
    *  least one detected face belongs to this person. */
@@ -154,6 +162,11 @@ function buildOrderBy(
    *  deliberate label wins regardless of the active sort. References only columns
    *  available in the caller's query. */
   leadExpr?: string,
+  /** The current user id — needed only by the per-user time sorts
+   *  ('viewed' / 'rated'), which rank by THIS user's last-viewed / last-rated
+   *  timestamp. Bound via the returned `params` (spliced before LIMIT/OFFSET at
+   *  every call site). */
+  userId?: number,
 ): { sql: string; params: SqlParam[] } {
   // EVERY ordering ends with `m.id` — the primary key, so a fully-unique final
   // tiebreak. Without it, ties (shuffle_key hash collisions, equal timestamps,
@@ -180,17 +193,32 @@ function buildOrderBy(
     return { sql: `ORDER BY ${LEAD}shuffle_key(m.id, ?), ${TIEBREAK}`, params: [filters.shuffleSeed] };
   }
   let expr: string;
+  // Params the chosen ORDER BY expression binds (the per-user time sorts need
+  // the user id). Spliced after the WHERE params and before LIMIT/OFFSET.
+  const orderParams: SqlParam[] = [];
   switch (filters.sort) {
     case 'taken-desc': expr = 'COALESCE(m.captured_at, m.created_at) DESC'; break;
     case 'taken-asc':  expr = 'COALESCE(m.captured_at, m.created_at) ASC'; break;
     case 'added-desc': expr = 'm.created_at DESC'; break;
     case 'added-asc':  expr = 'm.created_at ASC'; break;
     case 'likes':      expr = `like_count DESC, ${CHRON_TIEBREAK}`; break;
-    case 'likes-all':  expr = `(SELECT COALESCE(SUM(count), 0) FROM media_likes WHERE media_item_id = m.id) DESC, ${CHRON_TIEBREAK}`; break;
+    case 'likes-all':  expr = `(SELECT COALESCE(SUM(count), 0) FROM media_likes WHERE media_item_id = m.id AND count > 0) DESC, ${CHRON_TIEBREAK}`; break;
     case 'views':      expr = `(SELECT COALESCE(SUM(view_count), 0) FROM media_views WHERE media_item_id = m.id) DESC, ${CHRON_TIEBREAK}`; break;
+    // This user's last-viewed / last-rated time. The correlated subquery is NULL
+    // for items they've never viewed/rated; under DESC, SQLite sorts NULLs LAST,
+    // so unseen/unrated items fall to the bottom (ordered by recency via the
+    // tiebreak) — exactly "recently <X> first, the rest after".
+    case 'viewed':
+      expr = `(SELECT viewed_at FROM media_views WHERE media_item_id = m.id AND user_id = ?) DESC, ${CHRON_TIEBREAK}`;
+      orderParams.push(userId ?? 0);
+      break;
+    case 'rated':
+      expr = `(SELECT updated_at FROM media_likes WHERE media_item_id = m.id AND user_id = ?) DESC, ${CHRON_TIEBREAK}`;
+      orderParams.push(userId ?? 0);
+      break;
     default:           expr = fallback;
   }
-  return { sql: `ORDER BY ${LEAD}${expr}, ${TIEBREAK}`, params: [] };
+  return { sql: `ORDER BY ${LEAD}${expr}, ${TIEBREAK}`, params: orderParams };
 }
 
 // Records that the current user has INTERACTED with the item (like, tag,
@@ -320,6 +348,17 @@ function buildFilterClauses(filters: MediaFilters, ctx: Context): FilterClauses 
         AND ml.count >= ?
     )`);
     params.push(ctx.userId, filters.minLikes);
+  }
+
+  if (filters.excludeDisliked) {
+    // Hide items this user disliked (the single mutually-exclusive -1 row).
+    where.push(`NOT EXISTS (
+      SELECT 1 FROM media_likes ml
+      WHERE ml.media_item_id = m.id
+        AND ml.user_id = ?
+        AND ml.count < 0
+    )`);
+    params.push(ctx.userId);
   }
 
   if (filters.watched === 'watched') {
@@ -595,7 +634,7 @@ export const mediaRouter = router({
     .query(({ input, ctx }) => {
       const sqlite = getRawSqlite(ctx.library.slug);
       const { where, params } = buildFilterClauses(input, ctx);
-      const order = buildOrderBy(input, 'COALESCE(m.captured_at, m.created_at) DESC');
+      const order = buildOrderBy(input, 'COALESCE(m.captured_at, m.created_at) DESC', undefined, ctx.userId);
       const effectiveOffset = input.cursor ?? input.offset;
       // Fetch limit+1 to detect a next page without a separate COUNT(*).
       const rows = sqlite.prepare(`
@@ -762,7 +801,7 @@ export const mediaRouter = router({
       // WHERE narrows results.
       const { where, params } = buildFilterClauses(input, ctx);
       // Nearest-neighbor ranking is the natural default; explicit sort/shuffle overrides.
-      const order = buildOrderBy(input, 'v.vec_similarity DESC');
+      const order = buildOrderBy(input, 'v.vec_similarity DESC', undefined, ctx.userId);
 
       const effectiveOffset = input.cursor ?? input.offset;
       // Use offset+limit+1 to support pagination + hasMore detection. k is
@@ -870,6 +909,7 @@ export const mediaRouter = router({
         input,
         'final_score DESC',
         '(CASE WHEN COALESCE(c.tag_boost, 0) > 1.0 OR c.has_bm = 1 THEN 1 ELSE 0 END) DESC',
+        ctx.userId,
       );
 
       // Sanitized query tokens — drive the tag/bookmark candidate match below AND
@@ -1110,10 +1150,14 @@ export const mediaRouter = router({
   // Set the like count on an item. The client passes the desired count (the
   // increment-then-wrap logic lives in the UI so the heart button feels
   // instant). Cross-library aware via optional librarySlug.
+  //
+  // Range is -1…MAX_LIKES. -1 is a DISLIKE (thumbs-down) — stored in the same
+  // per-user row as likes, so the two are mutually exclusive by construction:
+  // setting one overwrites the other. 0 clears either (the row is deleted).
   setLike: publicProcedure
     .input(z.object({
       uuid: z.string(),
-      count: z.number().int().min(0).max(MAX_LIKES),
+      count: z.number().int().min(-1).max(MAX_LIKES),
       librarySlug: z.string().optional(),
     }))
     .mutation(({ input, ctx }) => {
@@ -1525,6 +1569,27 @@ export const mediaRouter = router({
         WHERE m.uuid = ?
         ORDER BY mt.source = 'user' DESC, t.name
       `).all(input.uuid) as Array<{ name: string; source: 'user' | 'auto' }>;
+    }),
+
+  /** The library's most-used user tags — powers the quick scroll-wheel tag
+   *  picker (apply a common tag to a photo/video without typing). Mirrors
+   *  topBookmarkLabels, but over item tags instead of bookmark labels. Only
+   *  user-applied tags count (auto/AI tags are excluded — the wheel is for your
+   *  own vocabulary). */
+  topUserTags: publicProcedure
+    .input(z.object({ librarySlug: z.string().optional(), limit: z.number().int().positive().max(50).default(20) }))
+    .query(({ input, ctx }) => {
+      const sqlite = getRawSqlite(input.librarySlug ?? ctx.library.slug);
+      const rows = sqlite.prepare(`
+        SELECT t.name, COUNT(*) AS n
+        FROM media_tags mt
+        JOIN tags t ON t.id = mt.tag_id
+        WHERE mt.source = 'user' AND TRIM(t.name) <> ''
+        GROUP BY t.id
+        ORDER BY n DESC, t.name ASC
+        LIMIT ?
+      `).all(input.limit) as Array<{ name: string; n: number }>;
+      return rows.map((r) => r.name);
     }),
 
   // ── Video bookmarks — timestamped, tagged, searchable markers ────────────

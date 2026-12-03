@@ -509,6 +509,7 @@ function HomeContent() {
     tags: url.tags.length > 0 ? url.tags : undefined,
     mentioned: url.mentioned.length > 0 ? url.mentioned : undefined,
     minLikes: url.minLikes ?? undefined,
+    excludeDisliked: url.excludeDisliked || undefined,
     watched: url.watched ?? undefined,
     person: url.person ?? undefined,
     sensitive: url.sensitive ?? undefined,
@@ -607,6 +608,13 @@ function HomeContent() {
         onRemove: () => url.set({ minLikes: null }),
       });
     }
+    if (url.excludeDisliked) {
+      out.push({
+        key: 'excludeDisliked',
+        label: 'Hiding dislikes',
+        onRemove: () => url.set({ excludeDisliked: false }),
+      });
+    }
     if (url.watched) {
       out.push({
         key: 'watched',
@@ -652,6 +660,7 @@ function HomeContent() {
       tags: [],
       mentioned: [],
       minLikes: null,
+      excludeDisliked: false,
       watched: null,
       person: null,
       sensitive: null,
@@ -1018,6 +1027,7 @@ function HomeContent() {
     onSuccess: () => {
       trpcUtils.people.list.invalidate();
       trpcUtils.people.get.invalidate();
+      trpcUtils.people.inItem.invalidate(); // viewer "Recognized" chips show the new name
     },
   });
   const [editingPersonName, setEditingPersonName] = useState(false);
@@ -1253,6 +1263,8 @@ function HomeContent() {
               onMentionedChange={(v) => url.set({ mentioned: v })}
               minLikes={url.minLikes}
               onMinLikesChange={(v) => url.set({ minLikes: v })}
+              excludeDisliked={url.excludeDisliked}
+              onExcludeDislikedChange={(v) => url.set({ excludeDisliked: v })}
               watched={url.watched}
               onWatchedChange={(v) => url.set({ watched: v })}
               sensitive={url.sensitive}
@@ -1562,6 +1574,7 @@ function HomeContent() {
         onReshuffle={inPlaylist ? undefined : reshuffle}
         currentPersonUuid={url.person}
         onReassignPerson={(it) => setReassignItems([it])}
+        onSelectPerson={handlePersonSelect}
         onRotate={handleRotate}
         reelItems={items}
         reelHasMore={hasMore}

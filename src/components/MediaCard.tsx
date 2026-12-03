@@ -148,8 +148,10 @@ export function MediaCard({
   const handleHeartClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!onSetLikes) return;
-    // Click increments, wraps at MAX so the same button can reset to 0.
-    const next = displayCount >= MAX_LIKES ? 0 : displayCount + 1;
+    // Click increments, wraps at MAX so the same button can reset to 0. A
+    // disliked item (-1) clamps up to 0 first, so one click makes it a like.
+    const base = Math.max(0, displayCount);
+    const next = base >= MAX_LIKES ? 0 : base + 1;
     setOptimisticCount(next);
     const now = Date.now();
     if (now - lastSparkleAtRef.current > SPARKLE_COOLDOWN_MS) {

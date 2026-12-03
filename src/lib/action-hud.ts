@@ -14,6 +14,7 @@ export type HudIcon =
   | 'play' | 'pause'
   | 'mute' | 'unmute'
   | 'like'
+  | 'dislike'
   | 'next' | 'prev';
 
 export interface HudFlash {

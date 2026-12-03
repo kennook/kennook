@@ -247,6 +247,60 @@ export const peopleRouter = router({
       };
     }),
 
+  // ── People recognized in ONE media item. Powers the "Recognized" section
+  // at the top of the viewer info panel: the clustered people whose faces the
+  // detector found in this photo/video, each linkable to "all media of that
+  // person". Faces live in the item's own library DB (media_faces); the person
+  // records (name, cover) live globally in user.db — so we read both.
+  // Named people sort first, then by detection confidence. Returns [] when the
+  // library has no faces table yet (never enriched).
+  inItem: publicProcedure
+    .input(z.object({ uuid: z.string(), librarySlug: z.string() }))
+    .query(({ input, ctx }) => {
+      let faces: Array<{ person_id: number; conf: number }> = [];
+      try {
+        const lib = getRawSqlite(input.librarySlug);
+        const item = lib.prepare(
+          'SELECT id FROM media_items WHERE uuid = ? AND deleted_at IS NULL',
+        ).get(input.uuid) as { id: number } | undefined;
+        if (!item) return [];
+        faces = lib.prepare(`
+          SELECT mf.person_id AS person_id, MAX(mf.confidence) AS conf
+          FROM media_faces mf
+          WHERE mf.media_item_id = ? AND mf.person_id IS NOT NULL
+          GROUP BY mf.person_id
+        `).all(item.id) as Array<{ person_id: number; conf: number }>;
+      } catch {
+        return []; // no media_faces table in this library — faces never enriched
+      }
+      if (faces.length === 0) return [];
+
+      const db = getUserSqlite();
+      const confById = new Map(faces.map((f) => [f.person_id, f.conf ?? 0]));
+      const ids = faces.map((f) => f.person_id);
+      const placeholders = ids.map(() => '?').join(',');
+      const persons = db.prepare(`
+        SELECT id, uuid, name, cover_face_id, cover_library_slug
+        FROM people
+        WHERE user_id = ? AND id IN (${placeholders})
+      `).all(ctx.sharedUserId, ...ids) as unknown as Array<
+        Pick<PersonRow, 'id' | 'uuid' | 'name' | 'cover_face_id' | 'cover_library_slug'>
+      >;
+
+      return persons
+        .map((p) => ({
+          uuid: p.uuid,
+          name: p.name,
+          confidence: confById.get(p.id) ?? 0,
+          coverThumbnailUrl: coverThumbnailUrl(p.cover_face_id, p.cover_library_slug),
+        }))
+        // named first, then strongest detection first.
+        .sort((a, b) =>
+          (a.name ? 0 : 1) - (b.name ? 0 : 1)
+          || b.confidence - a.confidence
+          || (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' }));
+    }),
+
   rename: publicProcedure
     .input(z.object({
       uuid: z.string(),
