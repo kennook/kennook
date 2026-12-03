@@ -21,6 +21,8 @@ import { useSync, useSyncEvent } from '@/lib/sync';
 import { useIsAdmin } from '@/lib/current-user';
 import { VideoBookmarks } from './VideoBookmarks';
 import { VideoTags } from './VideoTags';
+import { TagWheel } from './TagWheel';
+import { RecognizedFaces } from './RecognizedFaces';
 import { ActionHud } from './ActionHud';
 import { flashHud } from '@/lib/action-hud';
 
@@ -82,6 +84,9 @@ interface Props {
   /** Called when the user clicks "Reassign person". Parent owns the
    *  dialog so it can mount above this viewer. */
   onReassignPerson?: (item: MediaItemDto) => void;
+  /** Filter the gallery to a person (from the info panel's "Recognized" chips).
+   *  Parent owns the URL change — it also closes the viewer. */
+  onSelectPerson?: (uuid: string) => void;
   /** Persist a rotation override for the current photo (0/90/180/270).
    *  Photo-only — videos handle their own orientation. */
   onRotate?: (item: MediaItemDto, rotation: 0 | 90 | 180 | 270) => void;
@@ -138,7 +143,7 @@ export function MediaViewer({
   item, onClose, onPrev, onNext, onSeeSimilar, onSetLikes, position,
   slideshow = false, onSlideshowExit, onSlideshowEnter,
   shuffleActive = false, onToggleShuffle, onReshuffle,
-  currentPersonUuid = null, onReassignPerson,
+  currentPersonUuid = null, onReassignPerson, onSelectPerson,
   onRotate,
   reelItems, reelHasMore, onSelectItem,
   onAddToPlaylist,
@@ -322,6 +327,27 @@ export function MediaViewer({
       if (!item) return;
       void viewUtils.media.listBookmarks.invalidate({ uuid: item.uuid, librarySlug: item.librarySlug });
       void viewUtils.media.topBookmarkLabels.invalidate({ librarySlug: item.librarySlug });
+    },
+  });
+  // Most-used library tags + a quick-apply mutation for the scroll-wheel tag
+  // picker (the # tag wheel — works on photos and videos alike).
+  const topUserTagsQuery = trpc.media.topUserTags.useQuery(
+    { librarySlug: item?.librarySlug ?? '' },
+    { enabled: !!item, staleTime: 5 * 60 * 1000 },
+  );
+  const quickTag = trpc.media.addUserTag.useMutation({
+    onSuccess: () => {
+      if (!item) return;
+      void viewUtils.media.listTags.invalidate({ uuid: item.uuid, librarySlug: item.librarySlug });
+      void viewUtils.media.topUserTags.invalidate({ librarySlug: item.librarySlug });
+    },
+  });
+  // Delete a bookmark straight from its scrubber tick (the hover chip's trash).
+  // The server authorizes owner/admin; we also gate the button on `canRemove`.
+  const removeBookmark = trpc.media.removeBookmark.useMutation({
+    onSuccess: () => {
+      if (!item) return;
+      void viewUtils.media.listBookmarks.invalidate({ uuid: item.uuid, librarySlug: item.librarySlug });
     },
   });
   // Non-null → the add form is open, pre-set to this timestamp (ms).
@@ -821,7 +847,7 @@ export function MediaViewer({
   }, [maxed, armIdle]);
 
   // Toggle the (i) details/info sidebar. Shared by the toolbar button and the
-  // `d` shortcut so they stay in lockstep. Clearing tagAddingRef means a manual
+  // `i` shortcut so they stay in lockstep. Clearing tagAddingRef means a manual
   // toggle won't auto-close on the user (that's only for a tag-shortcut open).
   const toggleInfo = useCallback(() => {
     if (!maxed) return;
@@ -1110,6 +1136,10 @@ export function MediaViewer({
   useShortcut('nav.prevItem', () => { onPrev?.(); pulseChrome(); }, { enabled: !!item && !!onPrev });
   useShortcut('nav.nextItem', () => { onNext?.(); pulseChrome(); }, { enabled: !!item && !!onNext });
 
+  // Reshuffle from the keyboard — same action as the ↻ toolbar button, so it's
+  // only live while shuffle is on and reshuffling is allowed (not a playlist).
+  useShortcut('viewer.reshuffle', () => { onReshuffle?.(); pulseChrome(); }, { enabled: !!item && shuffleActive && !!onReshuffle });
+
   // ── Debounced like state ────────────────────────────────────────────
   //
   // Both the H shortcut and the heart-button click(s) drive the SAME
@@ -1151,10 +1181,11 @@ export function MediaViewer({
       likeTimerRef.current = null;
       void onSetLikes(target, next);
     }, LIKE_DEBOUNCE_MS);
-    // Flash the like in the middle of the viewer, like a shortcut action.
-    flashHud('like', String(next));
-    // Sparkle only when there's actually a rating — clearing to 0 shouldn't
-    // throw confetti.
+    // Flash the center HUD: a thumbs-down for a dislike (-1), hearts otherwise.
+    if (next < 0) flashHud('dislike');
+    else flashHud('like', String(next));
+    // Sparkle only when there's actually a like — clearing to 0 or disliking
+    // shouldn't throw confetti.
     const now = Date.now();
     if (next > 0 && now - lastSparkleAtRef.current > LIKE_DEBOUNCE_MS) {
       lastSparkleAtRef.current = now;
@@ -1165,8 +1196,19 @@ export function MediaViewer({
 
   const bumpLikes = useCallback(() => {
     if (!item || !onSetLikes) return;
-    const base = pendingLikesRef.current ?? item.likeCount;
+    // Clamp a disliked base (-1) up to 0 first, so liking a disliked item moves
+    // it to 1 (a real like) rather than just clearing the dislike.
+    const base = Math.max(0, pendingLikesRef.current ?? item.likeCount);
     commitLikes(base >= MAX_LIKES ? 0 : base + 1);
+  }, [item, onSetLikes, commitLikes]);
+
+  // Thumbs-down: a single mutually-exclusive dislike (-1) that toggles off back
+  // to neutral (0). Shares the same debounced/optimistic commit as likes, so it
+  // overwrites any existing like (and vice-versa) through the one per-user row.
+  const toggleDislike = useCallback(() => {
+    if (!item || !onSetLikes) return;
+    const current = pendingLikesRef.current ?? item.likeCount;
+    commitLikes(current < 0 ? 0 : -1);
   }, [item, onSetLikes, commitLikes]);
 
   // Set the rating directly (⌘/Ctrl+0…5), clamped to the valid range.
@@ -1205,6 +1247,7 @@ export function MediaViewer({
   }, [item?.uuid, pendingLikes, onSetLikes]);
 
   useShortcut('viewer.like', bumpLikes, { enabled: !!item && !!onSetLikes });
+  useShortcut('viewer.dislike', toggleDislike, { enabled: !!item && !!onSetLikes });
 
   // Direct rating set — ⌘/Ctrl+0…5. Enabled only when an item is open, so the
   // combos override the browser's tab-switch only while viewing (useShortcut
@@ -1409,6 +1452,17 @@ export function MediaViewer({
       {/* Transient action glyph (shortcuts + background sync events). */}
       <ActionHud />
 
+      {/* Quick tag wheel (⌘⇧↑/⌘⇧↓) — spin through your most-used tags and apply
+          one to the current photo/video without typing. Maxed-only, like the
+          other quick-add shortcuts. */}
+      <TagWheel
+        labels={topUserTagsQuery.data ?? []}
+        onCommit={(name) => quickTag.mutate({ uuid: item.uuid, librarySlug: item.librarySlug, name })}
+        onOpen={pulseChrome}
+        itemKey={item.uuid}
+        enabled={!!item && maxed}
+      />
+
       {/* Face-framing debug inset (dev only; toolbar button or ` toggles). Photos
           only — that's where the face focal point drives the crop/pan. */}
       {FACE_DEBUG_ENABLED && maxed && faceDebug && item.kind === 'photo' && (
@@ -1476,8 +1530,17 @@ export function MediaViewer({
               onPrev={onPrev}
               onNext={onNext}
               // Bookmarks: scrubber ticks always; the add button + panel only
-              // in maxed mode (where the panel is rendered).
-              bookmarks={bookmarksQuery.data?.bookmarks}
+              // in maxed mode (where the panel is rendered). `canRemove` lets the
+              // tick's hover chip show a delete button for your own (or, as
+              // admin, any) bookmark.
+              bookmarks={bookmarksQuery.data?.bookmarks?.map((b) => ({
+                id: b.id, timestampMs: b.timestampMs, label: b.label,
+                canRemove: b.mine || isAdmin,
+              }))}
+              onRemoveBookmark={(id) => {
+                if (!item) return;
+                removeBookmark.mutate({ id, librarySlug: item.librarySlug });
+              }}
               onAddBookmark={maxed ? (ms) => { setAddBookmarkAtMs(ms); setInfoOpen(true); pulseChrome(); } : undefined}
               // Quick scroll-wheel bookmark picker (maxed only) — pick a common
               // tag with the mouse wheel over the controls, no typing.
@@ -1514,6 +1577,10 @@ export function MediaViewer({
               // Pause respects: if user paused the slideshow during a
               // video, end-of-video does NOT auto-advance to next.
               onEnded={slideshow && !paused && !loopSlideshowVideo ? onNext : undefined}
+              // A broken video in a running slideshow auto-advances after a short
+              // countdown (same gate as onEnded), so one bad file doesn't stall
+              // an unattended playlist. Pausing/looping clears it (prop → undefined).
+              onAutoSkipError={slideshow && !paused && !loopSlideshowVideo ? onNext : undefined}
               // Scale the bottom controls bar on large displays, but only
               // in maxed mode — the preview-modal video stays compact.
               scaled={maxed}
@@ -1790,6 +1857,7 @@ export function MediaViewer({
                 <LikeControl
                   count={displayLikes}
                   onBump={bumpLikes}
+                  onDislike={toggleDislike}
                   sparkleKey={sparkleKey}
                   compact
                 />
@@ -1800,6 +1868,19 @@ export function MediaViewer({
               <SensitiveBadge
                 nsfwScore={item.nsfwScore}
                 violenceScore={item.violenceScore}
+              />
+            )}
+
+            {/* Recognized people — top of the panel. Photos only: face
+                recognition doesn't run on videos (video frame crops embed too
+                unreliably to cluster, so video faces never get a person), so the
+                section would always be empty for a video — skip the query. A
+                chip links to all media of that person (and closes the viewer). */}
+            {onSelectPerson && item.kind === 'photo' && (
+              <RecognizedFaces
+                uuid={item.uuid}
+                librarySlug={item.librarySlug}
+                onSelectPerson={onSelectPerson}
               />
             )}
 
@@ -1963,6 +2044,7 @@ export function MediaViewer({
           <LikeControl
             count={displayLikes}
             onBump={bumpLikes}
+            onDislike={toggleDislike}
             sparkleKey={sparkleKey}
           />
         )}
@@ -2011,7 +2093,7 @@ export function MediaViewer({
             {shuffleActive && onReshuffle && (
               <ToolbarButton
                 onClick={onReshuffle}
-                title="Reshuffle — new random order from this item"
+                title="Reshuffle — new random order from this item (N)"
               >
                 <ReshuffleIcon />
               </ToolbarButton>
@@ -2180,19 +2262,40 @@ export function MediaViewer({
 function LikeControl({
   count,
   onBump,
+  onDislike,
   sparkleKey = 0,
   compact = false,
 }: {
   count: number;
   onBump: () => void;
+  /** Toggle the single mutually-exclusive dislike (-1). Omit to hide the button. */
+  onDislike?: () => void;
   /** Incremented by the parent on every like so the sparkle restarts. */
   sparkleKey?: number;
   compact?: boolean;
 }) {
+  const disliked = count < 0;
   const tooltip =
-    count === 0 ? 'Like (click to add)'
+    disliked ? 'Disliked — click a heart to like instead'
+    : count === 0 ? 'Like (click to add)'
     : count >= MAX_LIKES ? `${MAX_LIKES} likes — click to reset`
     : `${count} like${count === 1 ? '' : 's'} — click for more`;
+  const dislikeTip = disliked ? 'Disliked — click to clear' : 'Dislike';
+  const dislikeBtn = onDislike && (
+    <button
+      onClick={onDislike}
+      title={dislikeTip}
+      aria-label={dislikeTip}
+      aria-pressed={disliked}
+      className={`flex items-center justify-center rounded transition shrink-0
+                  ${compact ? 'px-2 py-1' : 'h-9 px-2.5'}
+                  ${disliked
+                    ? 'bg-sky-600/80 text-white hover:bg-sky-600'
+                    : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}`}
+    >
+      <ThumbsDown size={compact ? 14 : 16} filled={disliked} />
+    </button>
+  );
 
   // Wrap the heart in a `relative` span so the absolute sparkle particles
   // anchor to the heart's center, not the whole button (which is wider
@@ -2202,40 +2305,46 @@ function LikeControl({
 
   if (compact) {
     return (
-      <button
-        onClick={onBump}
-        title={tooltip}
-        aria-label={tooltip}
-        className="flex items-center gap-1 px-2 py-1 rounded
-                   bg-zinc-800 hover:bg-zinc-700 transition shrink-0"
-      >
-        <span className="relative inline-flex items-center justify-center">
-          <Heart count={count} size={14} />
-          {sparkles}
-        </span>
-        {count > 0 && (
-          <span className="text-xs font-semibold tabular-nums" style={{ color: likeFillColor(count) ?? undefined }}>{count}</span>
-        )}
-      </button>
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          onClick={onBump}
+          title={tooltip}
+          aria-label={tooltip}
+          className="flex items-center gap-1 px-2 py-1 rounded
+                     bg-zinc-800 hover:bg-zinc-700 transition shrink-0"
+        >
+          <span className="relative inline-flex items-center justify-center">
+            <Heart count={count} size={14} />
+            {sparkles}
+          </span>
+          {count > 0 && (
+            <span className="text-xs font-semibold tabular-nums" style={{ color: likeFillColor(count) ?? undefined }}>{count}</span>
+          )}
+        </button>
+        {dislikeBtn}
+      </div>
     );
   }
 
   return (
-    <button
-      onClick={onBump}
-      title={tooltip}
-      aria-label={tooltip}
-      className="bg-black/80 hover:bg-black/95 text-zinc-100
-                 rounded-md h-9 px-2.5 flex items-center gap-1.5 transition"
-    >
-      <span className="relative inline-flex items-center justify-center">
-        <Heart count={count} size={16} />
-        {sparkles}
-      </span>
-      {count > 0 && (
-        <span className="text-sm font-semibold tabular-nums" style={{ color: likeFillColor(count) ?? undefined }}>{count}</span>
-      )}
-    </button>
+    <div className="flex items-center gap-1.5">
+      <button
+        onClick={onBump}
+        title={tooltip}
+        aria-label={tooltip}
+        className="bg-black/80 hover:bg-black/95 text-zinc-100
+                   rounded-md h-9 px-2.5 flex items-center gap-1.5 transition"
+      >
+        <span className="relative inline-flex items-center justify-center">
+          <Heart count={count} size={16} />
+          {sparkles}
+        </span>
+        {count > 0 && (
+          <span className="text-sm font-semibold tabular-nums" style={{ color: likeFillColor(count) ?? undefined }}>{count}</span>
+        )}
+      </button>
+      {dislikeBtn}
+    </div>
   );
 }
 
@@ -2252,6 +2361,24 @@ function Heart({ count, size = 14 }: { count: number; size?: number }) {
       strokeLinejoin="round"
     >
       <path d="M8 14s-5-3.5-5-7a3 3 0 0 1 5-2 3 3 0 0 1 5 2c0 3.5-5 7-5 7z" />
+    </svg>
+  );
+}
+
+function ThumbsDown({ size = 14, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth={filled ? 0 : 1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {/* Material "thumb_down". */}
+      <path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z" />
     </svg>
   );
 }

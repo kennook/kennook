@@ -53,6 +53,8 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'likes', label: 'Most liked (you)' },
   { key: 'likes-all', label: 'Most liked (everyone)' },
   { key: 'views', label: 'Most viewed' },
+  { key: 'viewed', label: 'Recently viewed' },
+  { key: 'rated', label: 'Recently rated' },
 ];
 
 const ORIENTATION_LABELS: Record<Orientation, string> = {

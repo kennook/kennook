@@ -60,8 +60,12 @@ interface Props {
    *  timer. `loop` drives its active (highlighted) state; clicking fires this.
    *  Omitted outside the slideshow, so the button only appears there. */
   onToggleLoop?: () => void;
-  /** Bookmarks to show as ticks on the scrubber (click a tick to seek). */
-  bookmarks?: Array<{ id: number; timestampMs: number; label: string }>;
+  /** Bookmarks to show as ticks on the scrubber (click a tick to seek). Each
+   *  tick reveals a hover chip; `canRemove` gates the chip's delete button. */
+  bookmarks?: Array<{ id: number; timestampMs: number; label: string; canRemove?: boolean }>;
+  /** Delete a bookmark straight from its scrubber tick (the hover chip's 🗑).
+   *  Only wired for ticks whose `canRemove` is true. */
+  onRemoveBookmark?: (id: number) => void;
   /** When provided, the controls bar shows an "add bookmark" button; it fires
    *  with the current playback position in ms. */
   onAddBookmark?: (timeMs: number) => void;
@@ -80,6 +84,13 @@ interface Props {
    *  users and auto-excludes a video that fails too many times. Deduped here so
    *  retries of the same source don't over-count. */
   onPlaybackFailure?: () => void;
+  /** When set, a broken video inside a RUNNING slideshow auto-advances to the
+   *  next item after a short countdown (shown in the error panel), so one bad
+   *  file doesn't stall an unattended playlist. Wire it to the same advance as
+   *  `onNext`, and only while auto-advance is active (slideshow, not paused, not
+   *  looping this clip) — omit it and the error panel stays fully manual. The
+   *  user can cancel the countdown (Retry / Stay / pausing the slideshow). */
+  onAutoSkipError?: () => void;
   /** Your most-used bookmark labels + a commit handler → enables the quick
    *  scroll-wheel bookmark picker over the bottom controls (see BookmarkWheel). */
   topBookmarkLabels?: string[];
@@ -136,11 +147,13 @@ export function VideoPlayer({
   initialTimeMs,
   forcePaused = false,
   bookmarks,
+  onRemoveBookmark,
   onAddBookmark,
   climaxMs,
   onSetClimax,
   onExclude,
   onPlaybackFailure,
+  onAutoSkipError,
   topBookmarkLabels,
   onQuickBookmark,
   onApi,
@@ -176,10 +189,23 @@ export function VideoPlayer({
   // Report a playback failure to the parent at most ONCE per encounter (per src),
   // so a user's retries don't over-count toward the cross-user auto-exclude.
   const failureReportedRef = useRef(false);
+  // Auto-skip countdown (slideshow only): seconds left before a broken video
+  // advances to the next item (null = not counting). `skipCancelled` latches the
+  // countdown off for this src once the user chooses Stay, so a later re-error of
+  // the SAME file doesn't restart it. Both reset on item swap.
+  const AUTO_SKIP_SECONDS = 8;
+  const [skipIn, setSkipIn] = useState<number | null>(null);
+  const [skipCancelled, setSkipCancelled] = useState(false);
+  // Keep the advance callback in a ref so the countdown effect doesn't restart
+  // (and re-count from the top) just because the parent re-rendered a new
+  // callback identity — it keys only on whether auto-skip is enabled at all.
+  const autoSkipRef = useRef(onAutoSkipError);
+  autoSkipRef.current = onAutoSkipError;
   // A new src is loading until it can play — reset immediately on item swap.
   useEffect(() => {
     setBuffering(true); setDamaged(false); setRetryCount(0);
     failureReportedRef.current = false;
+    setSkipIn(null); setSkipCancelled(false);
   }, [src]);
   // Retry after an error — re-fetch the same source. The `error` event fires on
   // transient issues too (a drive spinning up, a momentary stall), so a reload
@@ -192,6 +218,31 @@ export function VideoPlayer({
     const el = videoRef.current;
     if (el) { try { el.load(); void el.play().catch(() => {}); } catch { /* ignore */ } }
   };
+
+  // Auto-skip a broken video in a running slideshow: count down, then advance.
+  // Enabled only while `onAutoSkipError` is set (the parent gates that on
+  // slideshow-active-and-not-paused), so pausing the slideshow — or Retry /
+  // Stay — cancels it. A quick-but-visible countdown reads as a glitch while
+  // still giving the user a beat to intervene. Depends only on the boolean
+  // enable flag (not the callback identity), so a parent re-render can't reset
+  // the count mid-tick.
+  const autoSkipEnabled = !!onAutoSkipError;
+  useEffect(() => {
+    if (!damaged || !autoSkipEnabled || skipCancelled) { setSkipIn(null); return; }
+    let remaining = AUTO_SKIP_SECONDS;
+    setSkipIn(remaining);
+    const id = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        setSkipIn(null);
+        autoSkipRef.current?.(); // advance to the next playlist item
+      } else {
+        setSkipIn(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [damaged, autoSkipEnabled, skipCancelled]);
   // Only actually show the spinner if buffering lasts >200ms, so fast/cached
   // loads don't flash it.
   const [showSpinner, setShowSpinner] = useState(false);
@@ -671,9 +722,15 @@ export function VideoPlayer({
           showControls();
         }}
         onPause={() => { setPlaying(false); setControlsVisible(true); }}
-        // Buffering / loading lifecycle → drives the spinner.
-        onWaiting={() => setBuffering(true)}
-        onStalled={() => setBuffering(true)}
+        // Buffering / loading lifecycle → drives the spinner. Only count a
+        // `waiting`/`stalled` as REAL buffering when there isn't enough data to
+        // keep playing (readyState < HAVE_FUTURE_DATA). WebKit/iPad fires
+        // `stalled` (and sometimes `waiting`) every few seconds during perfectly
+        // smooth playback — once it has buffered ahead it pauses the network
+        // fetch, which trips `stalled` at readyState 4 — and that was flashing the
+        // spinner on a video that's playing fine.
+        onWaiting={(e) => { if (e.currentTarget.readyState < 3) setBuffering(true); }}
+        onStalled={(e) => { if (e.currentTarget.readyState < 3) setBuffering(true); }}
         onCanPlay={() => setBuffering(false)}
         onPlaying={() => { setBuffering(false); setRetryCount(0); }}
         // Belt-and-suspenders: if enough data landed but canplay/playing were
@@ -784,6 +841,22 @@ export function VideoPlayer({
                 <div className="text-xs text-zinc-400 max-w-xs">It may be damaged or in an unsupported format — or the drive was just waking up.</div>
               </>
             )}
+            {/* Auto-skip countdown — only in a running slideshow. Reads as a
+                brief glitch, but leaves a beat to Retry / Stay / do something. */}
+            {skipIn != null && (
+              <div className="mt-0.5 flex flex-col items-center gap-1">
+                <div className="text-xs text-zinc-300">
+                  Playing the next video in{' '}
+                  <span className="tabular-nums font-semibold text-zinc-100">{skipIn}</span>…
+                </div>
+                <div className="h-0.5 w-40 max-w-full overflow-hidden rounded-full bg-zinc-700/60">
+                  <div
+                    className="h-full rounded-full bg-zinc-200 transition-[width] duration-1000 ease-linear"
+                    style={{ width: `${(skipIn / AUTO_SKIP_SECONDS) * 100}%` }}
+                  />
+                </div>
+              </div>
+            )}
             <div className="pointer-events-auto mt-1 flex items-center gap-2">
               <button
                 onClick={retry}
@@ -796,6 +869,15 @@ export function VideoPlayer({
                 Retry
                 <span className="text-[10px] font-normal text-zinc-500 ml-0.5">Enter</span>
               </button>
+              {skipIn != null && (
+                <button
+                  onClick={() => { setSkipCancelled(true); setSkipIn(null); }}
+                  className="inline-flex items-center rounded-md text-sm font-medium px-3 py-1.5 transition
+                             bg-zinc-800 text-zinc-200 ring-1 ring-zinc-700 hover:bg-zinc-700"
+                >
+                  Stay
+                </button>
+              )}
               {retryCount >= RETRIES_BEFORE_EXCLUDE && onExclude && (
                 <button
                   onClick={onExclude}
@@ -898,26 +980,57 @@ export function VideoPlayer({
           />
 
 
-          {/* Bookmark strips — white marker per tagged moment. Hover shows the
-              time + tags via the app-wide TooltipLayer (the same styled tooltip
-              the climax marker uses) — driven by `title`, so it's consistent and
-              can't get trapped under the reel/chrome. Click jumps there; the
-              ::before widens the hover/click target beyond the thin strip.
-              stopPropagation so the click seeks rather than scrub-drags. */}
+          {/* Bookmark strips — white marker per tagged moment. Hovering a strip
+              raises a chip with the time + tags and (for your own bookmarks, or
+              as admin) a delete button, so a mistaken bookmark can be removed
+              right here instead of hunting for it in the info panel. The strip
+              still seeks on click; the ::before widens the hover/click target
+              beyond the thin strip, and overlaps the chip's gap so moving the
+              cursor up into the chip doesn't drop the hover. stopPropagation so
+              the click seeks rather than scrub-drags. */}
           {duration != null && bookmarks?.map((b) => (
             <div
               key={b.id}
-              onMouseDown={(e) => {
-                e.stopPropagation();
-                const v = videoRef.current;
-                if (v) { recordSeekPoint(); v.currentTime = b.timestampMs / 1000; }
-              }}
-              title={`${formatTime(b.timestampMs / 1000)} — ${b.label || '(no tags)'}`}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[3px] h-3.5 rounded-sm
-                         bg-white/90 hover:bg-white cursor-pointer shadow ring-1 ring-black/30
-                         before:content-[''] before:absolute before:-inset-x-[5px] before:-inset-y-1.5"
+              className="group absolute top-1/2 -translate-y-1/2 -translate-x-1/2"
               style={{ left: `${Math.max(0, Math.min(100, (b.timestampMs / 1000 / duration) * 100))}%` }}
-            />
+            >
+              <div
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  const v = videoRef.current;
+                  if (v) { recordSeekPoint(); v.currentTime = b.timestampMs / 1000; }
+                }}
+                className="relative w-[3px] h-3.5 rounded-sm bg-white/90 group-hover:bg-white
+                           cursor-pointer shadow ring-1 ring-black/30
+                           before:content-[''] before:absolute before:-inset-x-[5px] before:-inset-y-1.5"
+              />
+              {/* Hover chip — info + (optional) delete. Rises above the bar like
+                  the trim label; z over the trim grips. */}
+              <div
+                className="absolute left-1/2 bottom-full mb-1 -translate-x-1/2 z-20
+                           flex items-center gap-1.5 whitespace-nowrap rounded-md
+                           bg-zinc-900/95 ring-1 ring-zinc-700 px-2 py-1 text-[11px] text-zinc-200 shadow-lg
+                           opacity-0 pointer-events-none transition-opacity
+                           group-hover:opacity-100 group-hover:pointer-events-auto"
+              >
+                <span className="tabular-nums text-amber-300">{formatTime(b.timestampMs / 1000)}</span>
+                {b.label
+                  ? <span className="max-w-[160px] truncate">{b.label}</span>
+                  : <span className="text-zinc-500">(no tags)</span>}
+                {onRemoveBookmark && b.canRemove && (
+                  <button
+                    onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}
+                    onClick={(e) => { e.stopPropagation(); onRemoveBookmark(b.id); }}
+                    title="Remove bookmark" aria-label="Remove bookmark"
+                    className="ml-0.5 text-zinc-500 hover:text-red-400 transition shrink-0"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.5 9h6l.5-9" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
           ))}
 
           {/* Drag-to-trim, ON the bar. Trimmed-out spans are dimmed; the green

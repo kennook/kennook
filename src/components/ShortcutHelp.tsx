@@ -110,8 +110,12 @@ export function ShortcutHelp({ open, onClose }: Props) {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-1 justify-end shrink-0">
-                        {getBindings(s.id).map((k, i) => (
-                          <Kbd key={`${s.id}-${i}`}>{formatKey(k)}</Kbd>
+                        {/* Many shortcuts bind both cases of a letter (s + S) so the
+                            key fires with or without Shift; they'd otherwise render as
+                            two identical "S" chips. Dedupe by display label so each
+                            distinct keycap shows once. */}
+                        {Array.from(new Set(getBindings(s.id).map(formatKey))).map((label, i) => (
+                          <Kbd key={`${s.id}-${i}`}>{label}</Kbd>
                         ))}
                       </div>
                     </div>

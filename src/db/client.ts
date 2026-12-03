@@ -74,7 +74,7 @@ export function ensureLibraryUser(sqlite: ReturnType<typeof getRawSqlite>, userI
 
 // Versioned migrations. Each step bumps PRAGMA user_version after running so
 // it's idempotent. To add a new migration: append a new branch, bump LATEST.
-const LATEST_SCHEMA_VERSION = 32;
+const LATEST_SCHEMA_VERSION = 33;
 
 function applyMigrations(sqlite: DatabaseSync) {
   // Try/catch column additions are kept around for DBs created before we
@@ -700,6 +700,38 @@ function applyMigrations(sqlite: DatabaseSync) {
   if (version < 32) {
     try { sqlite.exec('ALTER TABLE media_items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
     version = 32;
+  }
+
+  // ── v33: allow a -1 "dislike" in media_likes. The v4 table had
+  // CHECK (count > 0 AND count <= 5); a thumbs-down now stores -1 in the same
+  // per-user row (mutually exclusive with a like). SQLite can't alter a CHECK
+  // in place, so rebuild the table — nothing references media_likes, so the
+  // drop/rename is safe — preserving every existing like. 0 stays disallowed:
+  // the app deletes the row to clear a rating.
+  if (version < 33) {
+    sqlite.exec('BEGIN');
+    try {
+      sqlite.exec(`
+        CREATE TABLE media_likes_v33 (
+          user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          media_item_id  INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+          count          INTEGER NOT NULL CHECK (count >= -1 AND count <= 5 AND count != 0),
+          updated_at     INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+          PRIMARY KEY (user_id, media_item_id)
+        );
+        INSERT INTO media_likes_v33 (user_id, media_item_id, count, updated_at)
+          SELECT user_id, media_item_id, count, updated_at FROM media_likes;
+        DROP TABLE media_likes;
+        ALTER TABLE media_likes_v33 RENAME TO media_likes;
+        CREATE INDEX IF NOT EXISTS media_likes_user_count_idx ON media_likes(user_id, count);
+        CREATE INDEX IF NOT EXISTS media_likes_item_idx ON media_likes(media_item_id);
+      `);
+      sqlite.exec('COMMIT');
+    } catch (e) {
+      sqlite.exec('ROLLBACK');
+      throw e;
+    }
+    version = 33;
   }
 
   if (version !== LATEST_SCHEMA_VERSION) {

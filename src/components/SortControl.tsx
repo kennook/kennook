@@ -20,6 +20,8 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'likes', label: 'Most liked (you)' },
   { key: 'likes-all', label: 'Most liked (everyone)' },
   { key: 'views', label: 'Most viewed' },
+  { key: 'viewed', label: 'Recently viewed' },
+  { key: 'rated', label: 'Recently rated' },
 ];
 const LABEL = Object.fromEntries(SORT_OPTIONS.map((o) => [o.key, o.label])) as Record<SortKey, string>;
 

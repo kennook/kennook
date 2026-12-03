@@ -65,6 +65,9 @@ interface Props {
   minLikes: number | null;
   onMinLikesChange: (v: number | null) => void;
 
+  excludeDisliked: boolean;
+  onExcludeDislikedChange: (v: boolean) => void;
+
   watched: Watched | null;
   onWatchedChange: (v: Watched | null) => void;
 
@@ -99,6 +102,7 @@ export function FilterSidebar({
   tags, onTagsChange,
   mentioned, onMentionedChange,
   minLikes, onMinLikesChange,
+  excludeDisliked, onExcludeDislikedChange,
   watched, onWatchedChange,
   sensitive, onSensitiveChange,
 }: Props) {
@@ -112,6 +116,7 @@ export function FilterSidebar({
     tags.length > 0 ||
     mentioned.length > 0 ||
     minLikes !== null ||
+    excludeDisliked ||
     watched !== null ||
     sensitive !== null;
 
@@ -227,6 +232,14 @@ export function FilterSidebar({
 
       <FilterSection title="Likes">
         <LikeSlider value={minLikes} onChange={onMinLikesChange} />
+        <FilterCheckRow
+          checked={excludeDisliked}
+          accent="sky"
+          icon={<ThumbDownIcon />}
+          onChange={() => onExcludeDislikedChange(!excludeDisliked)}
+        >
+          Exclude dislikes
+        </FilterCheckRow>
       </FilterSection>
 
       <FilterSection title="Orientation">
@@ -556,6 +569,14 @@ function FilterCheckRow({
 }
 
 // ─── Icons ──────────────────────────────────────────────────────────────
+
+function ThumbDownIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z" />
+    </svg>
+  );
+}
 
 function OrientationIcon({ kind }: { kind: Orientation }) {
   if (kind === 'portrait') return (

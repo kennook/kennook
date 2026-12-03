@@ -42,6 +42,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'viewer.zoomIn',     label: 'Zoom in',                 category: 'viewer', defaultKeys: ['+', '='], description: 'Maximize mode only · ranges 100%–400%' },
   { id: 'viewer.zoomOut',    label: 'Zoom out',                category: 'viewer', defaultKeys: ['-', '_'], description: 'Maximize mode only · clamped at 100% (use C for Fit)' },
   { id: 'viewer.like',       label: 'Like (rating +1)',        category: 'viewer', defaultKeys: ['l', 'L'], description: 'Cycles 0 → 5 → 0' },
+  { id: 'viewer.dislike',    label: 'Dislike (thumbs-down)',   category: 'viewer', defaultKeys: ['d', 'D'], description: 'Single mutually-exclusive dislike · press again to clear (liking clears it too)' },
   // Set the rating directly. ⌘/Ctrl + digit (plain digits are video seek), so
   // they override the browser's tab-switch ONLY while an item is open. Both
   // Meta (macOS ⌘) and Ctrl (Windows/Linux) are bound for cross-platform parity.
@@ -55,9 +56,11 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'viewer.slideshowSlower', label: 'Slideshow: slow down', category: 'viewer', defaultKeys: [','], description: 'Slideshow mode only · +1s per photo' },
   { id: 'viewer.slideshowFaster', label: 'Slideshow: speed up',  category: 'viewer', defaultKeys: ['.'], description: 'Slideshow mode only · −1s per photo' },
   { id: 'viewer.loopVideo', label: 'Slideshow: loop video', category: 'viewer', defaultKeys: ['r', 'R'], description: 'Slideshow mode only · repeat the current video instead of advancing' },
+  { id: 'viewer.reshuffle', label: 'Reshuffle order', category: 'viewer', defaultKeys: ['n'], description: 'Shuffle only · mint a fresh random order, keeping the current item on top' },
   { id: 'viewer.toggleInfo', label: 'Toggle info panel', category: 'viewer', defaultKeys: ['i', 'I'], description: 'Details / tags / bookmarks sidebar' },
   { id: 'viewer.addToPlaylist', label: 'Add to playlist', category: 'viewer', defaultKeys: ['p', 'P'], description: 'Opens the playlist picker — ↑/↓ to choose, Enter to add' },
   { id: 'viewer.addTag', label: 'Add tag', category: 'viewer', defaultKeys: ['t', 'T'], description: 'Opens the tag input; stays open as you add tags — Escape to finish' },
+  { id: 'viewer.tagWheel', label: 'Quick tag wheel', category: 'viewer', defaultKeys: ['Meta+Shift+ArrowUp', 'Meta+Shift+ArrowDown'], description: 'Photo/video · spin through your most-used tags and apply one without typing (sibling of the bookmark wheel); ⌘⇧↑/⌘⇧↓ move, Enter applies, Esc cancels' },
   { id: 'viewer.addBookmark', label: 'Add bookmark (tags)', category: 'viewer', defaultKeys: ['b', 'B'], description: 'Video · opens the tag input at the current moment' },
   { id: 'viewer.bookmarkWheel', label: 'Quick bookmark wheel', category: 'viewer', defaultKeys: ['Shift+ArrowUp', 'Shift+ArrowDown'], description: 'Video · open the most-used-tag wheel at the current moment (same as scrolling over the video); ⇧↑/⇧↓ move, Enter saves, Esc cancels' },
   { id: 'viewer.prevBookmark', label: 'Previous bookmark', category: 'viewer', defaultKeys: ['<'], description: 'Video · jump to the bookmark before the current spot (Shift+,)' },
