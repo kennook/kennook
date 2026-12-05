@@ -230,11 +230,12 @@ function HomeContent() {
     if (!sidebarOpen) toggleSidebar();
   };
 
-  // Section lists — used to hide empty rail entries.
+  // Section lists — used to hide empty rail entries. (Saved searches gate
+  // themselves inside SavedSearchesSection, so no separate list query is needed
+  // here — that gate used to hide the "save current" affordance that creates the
+  // first one.)
   const railPlaylists = trpc.playlist.list.useQuery();
-  const railSaved = trpc.savedSearch.list.useQuery(undefined);
   const hasPlaylists = (railPlaylists.data?.length ?? 0) > 0;
-  const hasSavedSearches = (railSaved.data?.length ?? 0) > 0;
 
   // Fetch batch size for the infinite queries. No longer user-facing — infinite
   // scroll handles paging, so "results per page" was just a fetch-size knob.
@@ -264,7 +265,10 @@ function HomeContent() {
   const screensaverLockToOrigin =
     config.data?.find((c) => c.key === 'screensaver.lockToOrigin')?.value ?? false;
   const utils = trpc.useUtils();
-  useSyncEvent('config.changed', () => { void utils.config.list.invalidate(); });
+  useSyncEvent('config.changed', () => {
+    void utils.config.list.invalidate();
+    void utils.config.screensaverLook.invalidate();
+  });
 
   const triggerScreensaver = () => {
     if (!screensaverEnabled) return; // disabled in admin Configuration
@@ -1224,9 +1228,11 @@ function HomeContent() {
                   <div className="px-1 mb-4">
                     <LibrarySwitcher variant="sidebar" align="left" hideWhenSingle />
                   </div>
-                  {hasSavedSearches && (
-                    <div className="mb-4"><SavedSearchesSection /></div>
-                  )}
+                  {/* Always mounted: the section self-hides when there's nothing
+                      saved AND no current filter worth saving. Gating it on
+                      `hasSavedSearches` hid the "save current" affordance too, so
+                      a first search could never be created. */}
+                  <div className="mb-4"><SavedSearchesSection /></div>
                   {hasPlaylists && (
                     <div className="mb-4">
                       <PlaylistsSection

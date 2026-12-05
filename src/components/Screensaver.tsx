@@ -5,6 +5,7 @@ import { useScreensaverIndex, useSyncEvent } from '@/lib/sync';
 import { setScreensaverActive } from '@/lib/screensaver-active';
 import { trpc } from '@/lib/trpc-client';
 import { PinInput } from '@/components/PinInput';
+import { lookFilter } from '@/lib/screensaver-looks';
 
 interface Props {
   open: boolean;
@@ -86,15 +87,6 @@ function pickVariantUrl(clip: ScreensaverClip): string {
   return `/screensaver/${clip.id}-${h}.mp4`;
 }
 
-// Deliberately understated grade so the footage recedes into the
-// background instead of demanding attention. brightness ≈ overall darkness
-// (lower = dimmer), contrast at 1 stays neutral (no punchy shadow-deepening),
-// saturate < 1 mutes the colors, and a soft blur dissolves fine detail so the
-// eye reads it as ambient texture rather than "a video playing". All
-// GPU-composited — no runtime cost. Tune to taste; raise brightness or drop
-// the blur if it feels too faint.
-const SCREENSAVER_FILTER = 'brightness(0.2) contrast(1) saturate(0.8) blur(4px)';
-
 /**
  * Mount once at the page root. Triggered via the `global.screensaver`
  * shortcut from `page.tsx`. Covers everything (z-[100]) and exits on any
@@ -142,11 +134,11 @@ export function Screensaver({ open, onExit, canDismiss = true }: Props) {
     staleTime: 10_000,
   });
 
-  // Instance config: whether to soften (dim + blur) the footage. Default true
-  // when unknown. Shares its query cache with the parents' config.list, which
-  // invalidate on `config.changed`, so toggling it in admin updates live.
-  const config = trpc.config.list.useQuery(undefined, { staleTime: 30_000 });
-  const softenFilter = config.data?.find((c) => c.key === 'screensaver.filter')?.value ?? true;
+  // Instance config: the chosen color grade ("look") applied over the footage.
+  // A CSS filter composited on the GPU — no runtime cost. Invalidated on
+  // `config.changed`, so changing it in admin re-grades an open screensaver live.
+  const lookQuery = trpc.config.screensaverLook.useQuery(undefined, { staleTime: 30_000 });
+  const screensaverFilter = lookFilter(lookQuery.data?.look);
 
   // FAIL CLOSED: treat the screensaver as locked unless the server has
   // positively told us the mode is 'none'. While the status is loading or the
@@ -458,7 +450,7 @@ export function Screensaver({ open, onExit, canDismiss = true }: Props) {
           // scale-105 pushes the soft blurred edge off-screen so the filter
           // doesn't feather a faint black margin at the viewport bounds.
           className="absolute inset-0 w-full h-full object-cover scale-105"
-          style={softenFilter ? { filter: SCREENSAVER_FILTER } : undefined}
+          style={screensaverFilter ? { filter: screensaverFilter } : undefined}
         />
       )}
 

@@ -13,13 +13,16 @@
 import { trpc } from '@/lib/trpc-client';
 import { ScreensaverLockSettings } from './ScreensaverLockSettings';
 import { CustomScreensaversCard } from './CustomScreensaversCard';
+import { SCREENSAVER_LOOKS, DEFAULT_SCREENSAVER_LOOK, lookFilter } from '@/lib/screensaver-looks';
 
 export function ScreensaverAdmin() {
   const utils = trpc.useUtils();
   const config = trpc.config.list.useQuery();
   const enabled = config.data?.find((c) => c.key === 'screensaver.enabled')?.value ?? true;
-  const softenFilter = config.data?.find((c) => c.key === 'screensaver.filter')?.value ?? true;
   const lockToOrigin = config.data?.find((c) => c.key === 'screensaver.lockToOrigin')?.value ?? false;
+
+  const lookQuery = trpc.config.screensaverLook.useQuery();
+  const currentLook = lookQuery.data?.look ?? DEFAULT_SCREENSAVER_LOOK;
 
   const set = trpc.config.set.useMutation({
     onMutate: async ({ key, value }) => {
@@ -32,6 +35,17 @@ export function ScreensaverAdmin() {
     },
     onError: (_e, _v, ctx) => { if (ctx?.prev) utils.config.list.setData(undefined, ctx.prev); },
     onSettled: () => utils.config.list.invalidate(),
+  });
+
+  const setLook = trpc.config.setScreensaverLook.useMutation({
+    onMutate: async ({ look }) => {
+      await utils.config.screensaverLook.cancel();
+      const prev = utils.config.screensaverLook.getData();
+      utils.config.screensaverLook.setData(undefined, { look });
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => { if (ctx?.prev) utils.config.screensaverLook.setData(undefined, ctx.prev); },
+    onSettled: () => utils.config.screensaverLook.invalidate(),
   });
 
   return (
@@ -60,22 +74,49 @@ export function ScreensaverAdmin() {
         className={enabled ? '' : 'opacity-40 pointer-events-none select-none'}
         aria-disabled={!enabled}
       >
-        {/* Appearance */}
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 max-w-2xl
-                        flex items-start justify-between gap-4 mb-6">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-zinc-100">Soften footage</div>
-            <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
-              Dim and blur the footage so it recedes into the background. Turn off
-              to play it at full brightness and sharpness.
-            </p>
+        {/* Appearance — a color grade ("look") applied over the footage, like a
+            camera filter. Purely a GPU-composited CSS filter; the media itself
+            is never touched. The preview swatch shows the grade live. */}
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 max-w-2xl mb-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-zinc-100">Look</div>
+              <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
+                A color filter applied over the footage. <span className="text-zinc-400">Soften</span>{' '}
+                dims and blurs it so it recedes into the background; the others tint it
+                (black &amp; white, vintage, cool, warm…). Changes apply live.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {/* Live preview: a multi-hue gradient with the chosen grade applied,
+                  so the tint is visible without launching the screensaver. */}
+              <div
+                aria-hidden
+                className="w-16 h-10 rounded-md ring-1 ring-zinc-700 bg-black overflow-hidden"
+              >
+                <div
+                  className="w-full h-full"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, #ef4444 0%, #f59e0b 25%, #22c55e 50%, #3b82f6 75%, #a855f7 100%)',
+                    filter: lookFilter(currentLook) ?? undefined,
+                  }}
+                />
+              </div>
+              <select
+                value={currentLook}
+                disabled={setLook.isPending || lookQuery.isLoading}
+                onChange={(e) => setLook.mutate({ look: e.target.value })}
+                aria-label="Screensaver look"
+                className="bg-zinc-900 border border-zinc-700 rounded-md px-3 py-2 text-sm text-zinc-100
+                           outline-none focus:border-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {SCREENSAVER_LOOKS.map((l) => (
+                  <option key={l.key} value={l.key}>{l.label}</option>
+                ))}
+              </select>
+            </div>
           </div>
-          <Toggle
-            on={softenFilter}
-            disabled={set.isPending || config.isLoading}
-            label="Soften screensaver footage"
-            onChange={(value) => set.mutate({ key: 'screensaver.filter', value })}
-          />
         </div>
 
         {/* Dismissal control */}

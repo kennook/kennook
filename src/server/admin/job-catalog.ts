@@ -374,3 +374,41 @@ export const AGGREGATE_STEPS: Record<string, string[]> = {
 export function expandCommand(command: string): string[] {
   return AGGREGATE_STEPS[command] ?? [command];
 }
+
+/**
+ * Order a hand-picked set of steps for enqueue, honoring hard dependencies
+ * while preserving the caller's requested order as the tiebreak.
+ *
+ * The admin run tree lets the user drag steps into a custom priority order and
+ * run an arbitrary subset. But hard prerequisites must still hold (People can't
+ * cluster before Faces exist; Enrich needs Backfill). So we topologically sort
+ * the selection — edges count only deps that are themselves in the selection
+ * (mirroring the enqueue route, where deps bind only to co-enqueued jobs) — and
+ * among steps that are mutually independent we keep the user's order. The result
+ * is the enqueue order, and since the queue runs `enqueued_at ASC, id ASC`, that
+ * order becomes the real run priority among unblocked steps.
+ */
+export function orderStepsForRun(selected: string[]): string[] {
+  // De-dupe while preserving first occurrence; drop unknowns.
+  const seen = new Set<string>();
+  const ids = selected.filter((id) => getJobDefinition(id) && !seen.has(id) && seen.add(id));
+  const inSel = new Set(ids);
+  const priority = new Map(ids.map((id, i) => [id, i]));
+  const deps = new Map(
+    ids.map((id) => [id, (getJobDefinition(id)?.dependsOn ?? []).filter((d) => inSel.has(d) && d !== id)]),
+  );
+
+  const done = new Set<string>();
+  const out: string[] = [];
+  while (out.length < ids.length) {
+    const ready = ids
+      .filter((id) => !done.has(id) && deps.get(id)!.every((d) => done.has(d)))
+      .sort((a, b) => priority.get(a)! - priority.get(b)!);
+    if (ready.length === 0) break; // cycle guard — shouldn't happen with a DAG
+    out.push(ready[0]);
+    done.add(ready[0]);
+  }
+  // Any leftover (would only happen on a dependency cycle) in requested order.
+  for (const id of ids) if (!done.has(id)) out.push(id);
+  return out;
+}

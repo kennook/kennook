@@ -10,6 +10,7 @@
 
 import { getUserSqlite } from '@/db/user-client';
 import { bumpConfigRev } from '@/server/sync-broker';
+import { DEFAULT_SCREENSAVER_LOOK, isScreensaverLook } from '@/lib/screensaver-looks';
 
 // App-global config under the single-user v0.1 id.
 const CONFIG_USER_ID = 1;
@@ -32,6 +33,10 @@ export const CONFIG_SCHEMA: ConfigItem[] = [
     default: true,
   },
   {
+    // Legacy soften on/off. Superseded by the string `screensaver.look`
+    // setting (see getScreensaverLook) — kept in the schema only so an older
+    // instance that turned soften OFF falls back to the `off` look. The admin
+    // Look dropdown writes `screensaver.look`, not this key.
     key: 'screensaver.filter',
     label: 'Soften screensaver footage',
     description:
@@ -118,5 +123,77 @@ export function setConfigValue(key: string, value: boolean): void {
   `).run(CONFIG_USER_ID, STORAGE_PREFIX + key, value ? '1' : '0');
   // Bump the shared rev so cross-process devices pick the change up via the poll.
   bumpConfigRev();
+}
+
+// ─── Screensaver look ────────────────────────────────────────────────────────
+// A string-valued instance setting (the chosen color grade), stored alongside
+// the boolean config under its own key. Kept out of CONFIG_SCHEMA because that
+// schema is boolean-only; this mirrors the throttle-level pattern in the config
+// router — a non-boolean setting with its own get/set.
+
+const LOOK_KEY = 'screensaver.look';
+
+/**
+ * The chosen screensaver look key. When unset, falls back to the legacy soften
+ * boolean so an instance that previously turned soften OFF keeps playing raw
+ * footage (the `off` look); otherwise the default (`soften`).
+ */
+export function getScreensaverLook(): string {
+  const db = getUserSqlite();
+  const row = db.prepare(
+    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+  ).get(CONFIG_USER_ID, STORAGE_PREFIX + LOOK_KEY) as { value: string | null } | undefined;
+  if (row?.value && isScreensaverLook(row.value)) return row.value;
+  // No explicit look chosen yet — honor the legacy soften toggle.
+  if (readOverride('screensaver.filter') === false) return 'off';
+  return DEFAULT_SCREENSAVER_LOOK;
+}
+
+/** Set the screensaver look. Throws on an unknown look key. */
+export function setScreensaverLook(key: string): void {
+  if (!isScreensaverLook(key)) throw new Error(`Unknown screensaver look: ${key}`);
+  const db = getUserSqlite();
+  db.prepare(`
+    INSERT INTO user_settings (user_id, key, value, updated_at)
+      VALUES (?, ?, ?, unixepoch() * 1000)
+    ON CONFLICT(user_id, key)
+      DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(CONFIG_USER_ID, STORAGE_PREFIX + LOOK_KEY, key);
+  bumpConfigRev();
+}
+
+// ─── Pipeline layout ─────────────────────────────────────────────────────────
+// The admin run-tree's custom group order, per-group step order, and which steps
+// are unchecked. Stored server-side (not per-device localStorage) so the layout
+// is the same wherever the admin runs the pipeline. An opaque JSON blob — the
+// client owns its shape and merges it against the live catalog on read, so a
+// stale stored order can't break when steps are added or removed.
+
+const PIPELINE_LAYOUT_KEY = 'pipeline.layout';
+
+/** The stored pipeline layout JSON string, or null when never customized. */
+export function getPipelineLayout(): string | null {
+  const db = getUserSqlite();
+  const row = db.prepare(
+    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+  ).get(CONFIG_USER_ID, STORAGE_PREFIX + PIPELINE_LAYOUT_KEY) as { value: string | null } | undefined;
+  return row?.value ?? null;
+}
+
+/** Persist the pipeline layout. `json` must be a string under 16 KB (the layout
+ *  is tiny — a few arrays of short ids). Throws otherwise. */
+export function setPipelineLayout(json: string): void {
+  if (typeof json !== 'string' || json.length > 16_384) {
+    throw new Error('Invalid pipeline layout');
+  }
+  // Validate it parses — we store the string, but refuse obvious garbage.
+  try { JSON.parse(json); } catch { throw new Error('Pipeline layout is not valid JSON'); }
+  const db = getUserSqlite();
+  db.prepare(`
+    INSERT INTO user_settings (user_id, key, value, updated_at)
+      VALUES (?, ?, ?, unixepoch() * 1000)
+    ON CONFLICT(user_id, key)
+      DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(CONFIG_USER_ID, STORAGE_PREFIX + PIPELINE_LAYOUT_KEY, json);
 }
 

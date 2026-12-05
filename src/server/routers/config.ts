@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { router, publicProcedure, adminProcedure } from '@/server/trpc';
-import { listConfig, setConfigValue } from '@/server/app-config';
+import {
+  listConfig, setConfigValue, getScreensaverLook, setScreensaverLook,
+  getPipelineLayout, setPipelineLayout,
+} from '@/server/app-config';
 import { THROTTLE_PRESETS, getThrottleLevel, setThrottleLevel } from '@/ai/throttle';
 import { publishToAll } from '@/server/sync-broker';
 
@@ -41,6 +44,31 @@ export const configRouter = router({
     .mutation(({ input, ctx }) => {
       setThrottleLevel(input.level);
       publishToAll({ sessionId: ctx.sessionId, event: { type: 'config.changed' } });
+      return { ok: true };
+    }),
+
+  /** The chosen screensaver color grade (a `screensaver-looks` key). Public so
+   *  the screensaver can read it; `setScreensaverLook` is admin-only and fans
+   *  out `config.changed` so an open screensaver re-grades live. */
+  screensaverLook: publicProcedure.query(() => ({ look: getScreensaverLook() })),
+
+  setScreensaverLook: adminProcedure
+    .input(z.object({ look: z.string() }))
+    .mutation(({ input, ctx }) => {
+      setScreensaverLook(input.look); // throws on an unknown look
+      publishToAll({ sessionId: ctx.sessionId, event: { type: 'config.changed' } });
+      return { ok: true };
+    }),
+
+  /** The admin run-tree layout (group/step order + unchecked steps), as an
+   *  opaque JSON string the client owns. Admin-only — it's an operator setting,
+   *  not something the app reads. */
+  pipelineLayout: adminProcedure.query(() => ({ layout: getPipelineLayout() })),
+
+  setPipelineLayout: adminProcedure
+    .input(z.object({ layout: z.string().max(16_384) }))
+    .mutation(({ input }) => {
+      setPipelineLayout(input.layout); // throws on garbage / oversize
       return { ok: true };
     }),
 });
