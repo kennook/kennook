@@ -320,12 +320,16 @@ function buildFilterClauses(filters: MediaFilters, ctx: Context): FilterClauses 
     // Scoped to SEEN tags (visual 'auto' + manual 'user') — transcript-derived
     // tags have their own `mentioned` axis below.
     const placeholders = filters.tags.map(() => '?').join(',');
+    // Scoped to what this user can SEE (auto + shared + their own) — matches the
+    // facet chips. Others' private tags aren't filterable (they're invisible).
     where.push(`m.id IN (
       SELECT DISTINCT mt.media_item_id FROM media_tags mt
       JOIN tags t ON t.id = mt.tag_id
       WHERE mt.source IN ('auto', 'user') AND t.name IN (${placeholders})
+        AND (mt.source != 'user' OR mt.visibility = 'shared' OR mt.created_by = ?)
     )`);
     for (const t of filters.tags) params.push(t);
+    params.push(ctx.userId);
   }
   if (filters.mentioned && filters.mentioned.length > 0) {
     // SAID tags — items whose transcript mentioned ANY of the selected terms.
@@ -592,16 +596,20 @@ async function computeFacets(
     .map((r) => ({ value: parseInt(r.value, 10), count: r.count }));
 
   const tf = facet('tags');
+  // Display scope: auto tags (communal enrichment) + SHARED user tags (anyone's)
+  // + this user's OWN tags. Others' PRIVATE tags never appear. (Mirrors
+  // bookmarks: shared is visible to all, private is owner-only.)
   const tags = sqlite.prepare(`
     SELECT t.name AS value, COUNT(DISTINCT m.id) AS count
     FROM media_items m
     JOIN media_tags mt ON mt.media_item_id = m.id
     JOIN tags t ON t.id = mt.tag_id
     WHERE ${tf.where} AND mt.source IN ('auto', 'user') ${candidateClause}
+      AND (mt.source != 'user' OR mt.visibility = 'shared' OR mt.created_by = ?)
     GROUP BY t.id
     ORDER BY count DESC, value ASC
     LIMIT 30
-  `).all(...tf.params) as unknown as FacetCounts['tags'];
+  `).all(...tf.params, ctx.userId) as unknown as FacetCounts['tags'];
 
   const mf = facet('mentioned');
   const mentioned = sqlite.prepare(`
@@ -710,13 +718,17 @@ export const mediaRouter = router({
       } | undefined;
       if (!row) throw new Error('Not found');
 
+      // Display scope: auto tags + SHARED user tags (anyone's) + this user's OWN.
+      // `mine` flags the editable ones; others' private tags are never returned.
       const tagRows = sqlite.prepare(`
-        SELECT t.name, mt.confidence, mt.source
+        SELECT t.name, mt.confidence, mt.source, mt.visibility,
+               (mt.created_by = ?) AS mine
         FROM media_tags mt
         JOIN tags t ON t.id = mt.tag_id
         WHERE mt.media_item_id = ?
-        ORDER BY mt.source DESC, t.name
-      `).all(row.id) as Array<{ name: string; confidence: number | null; source: string }>;
+          AND (mt.source != 'user' OR mt.visibility = 'shared' OR mt.created_by = ?)
+        ORDER BY mine DESC, mt.source DESC, t.name
+      `).all(ctx.userId, row.id, ctx.userId) as Array<{ name: string; confidence: number | null; source: string; visibility: string; mine: number }>;
 
       return {
         uuid: row.uuid,
@@ -949,6 +961,10 @@ export const mediaRouter = router({
           -- Items whose TAG name matches the query. Manual ('user') tags get a
           -- big boost; automated ('auto'/'transcript') tags a small one, so a
           -- deliberate tag ranks well above an incidental AI label.
+          -- Findability is GLOBAL — EVERY tag (anyone's, regardless of who
+          -- applied it) makes its item surface, same as bookmarks. Tags are
+          -- never shown to other users (see the display-scoped queries), so this
+          -- only affects which items appear, never whose tag is revealed.
           SELECT mt.media_item_id AS id,
                  MAX(CASE WHEN mt.source = 'user' THEN 1.5 ELSE 0.4 END) AS tag_boost
           FROM media_tags mt
@@ -957,13 +973,16 @@ export const mediaRouter = router({
           GROUP BY mt.media_item_id
         ),
         bm_results AS (
-          -- Items with a user-authored bookmark label matching the query
-          -- (respecting visibility). Bookmarks are deliberate → rank like manual
-          -- tags.
+          -- Items with a user-authored bookmark label matching the query.
+          -- Findability is GLOBAL regardless of visibility — a private bookmark
+          -- still makes its item surface for everyone (same "find but don't see"
+          -- rule as tags). The label text itself is NOT leaked: the match-snippet
+          -- query below stays visibility-scoped, so another user only gets the
+          -- item in results, never the private label. Bookmarks are deliberate →
+          -- rank like manual tags.
           SELECT DISTINCT mb.media_item_id AS id
           FROM media_bookmarks mb
-          WHERE (mb.visibility = 'shared' OR mb.created_by = ?)
-            AND ${bmClause}
+          WHERE ${bmClause}
         ),
         -- Candidate set = semantic neighbours PLUS anything matched by a manual
         -- tag or bookmark (which the vector search would otherwise miss). Each
@@ -1008,9 +1027,8 @@ export const mediaRouter = router({
 
       const rows = stmt.all(
         queryBuf, k, ftsQuery,
-        ...likeParams,        // tag_results: tag-name LIKEs
-        ctx.userId,           // bm_results: created_by visibility
-        ...likeParams,        // bm_results: bookmark-label LIKEs
+        ...likeParams,        // tag_results: tag-name LIKEs (no visibility gate — all findable)
+        ...likeParams,        // bm_results: bookmark-label LIKEs (no visibility gate — all findable)
         ctx.userId,           // for LIKE_COUNT_EXPR in SELECT
         ...params,            // filter params (incl. minLikes if set)
         ...order.params,      // shuffle seed, if shuffling
@@ -1067,10 +1085,13 @@ export const mediaRouter = router({
         }
       }
 
-      // Bookmark matches — user-authored, timestamped labels ("tags"). Same
-      // shape as text occurrences so they deep-link identically, and visibility
-      // is respected (shared, or this user's own private ones). Prepended so a
-      // deliberate bookmark ranks above incidental OCR/transcript hits.
+      // Bookmark match SNIPPETS — user-authored, timestamped labels ("tags").
+      // Same shape as text occurrences so they deep-link identically. Unlike the
+      // bm_results candidate set above (which is global — every bookmark makes an
+      // item findable), this DISPLAY stays visibility-scoped: shared, or this
+      // user's own private ones. So another user's private bookmark can surface
+      // the item in results but never reveals its label/timestamp here.
+      // Prepended so a deliberate bookmark ranks above incidental OCR/transcript hits.
       if (tokens.length > 0 && visible.length > 0) {
         const itemPlaceholders = visible.map(() => '?').join(',');
         const likeClause = tokens.map(() => 'LOWER(label) LIKE ?').join(' OR ');
@@ -1486,6 +1507,10 @@ export const mediaRouter = router({
     .input(z.object({
       uuid: z.string(),
       name: z.string().min(1).max(60),
+      /** Whether this tag is visible to OTHER users (and appears in their
+       *  facets). Defaults to the `tags.defaultShared` config. Either way the
+       *  tag is globally searchable — this only controls visibility. */
+      shared: z.boolean().optional(),
       librarySlug: z.string().optional(),
     }))
     .mutation(({ input, ctx }) => {
@@ -1495,25 +1520,33 @@ export const mediaRouter = router({
       const normalized = input.name.trim().toLowerCase();
       if (!normalized) throw new Error('Tag name is empty');
 
+      const visibility = (input.shared ?? getConfigValue('tags.defaultShared')) ? 'shared' : 'private';
+
       const item = sqlite.prepare(
         'SELECT id FROM media_items WHERE uuid = ? AND deleted_at IS NULL',
       ).get(input.uuid) as { id: number } | undefined;
       if (!item) throw new Error('Item not found');
 
-      // Find-or-create the tag row. Using INSERT...ON CONFLICT returns the id
-      // either way (RETURNING works for both inserts and updates in SQLite).
+      // Find-or-create the tag row. The `tags` table is the shared string
+      // vocabulary (always user_id=1); per-user ownership lives on the link
+      // below, not here. RETURNING gives the id for both insert and update.
       const tagRow = sqlite.prepare(`
         INSERT INTO tags (user_id, name, source) VALUES (1, ?, 'user')
         ON CONFLICT(user_id, name) DO UPDATE SET name = excluded.name
         RETURNING id
       `).get(normalized) as { id: number };
 
-      // Upsert the link. If an auto link already exists, promote to user.
+      // Upsert THIS user's link (created_by is part of the PK, so each user owns
+      // their own link to the tag). A repeat updates its visibility. When the
+      // tagger IS the library owner (id=1), this also promotes a matching auto
+      // link to 'user'. `visibility` controls who SEES the tag (search is global
+      // regardless).
       sqlite.prepare(`
-        INSERT INTO media_tags (media_item_id, tag_id, confidence, source)
-        VALUES (?, ?, NULL, 'user')
-        ON CONFLICT(media_item_id, tag_id) DO UPDATE SET source = 'user'
-      `).run(item.id, BigInt(tagRow.id));
+        INSERT INTO media_tags (media_item_id, tag_id, confidence, source, created_by, visibility)
+        VALUES (?, ?, NULL, 'user', ?, ?)
+        ON CONFLICT(media_item_id, tag_id, created_by)
+          DO UPDATE SET source = 'user', visibility = excluded.visibility
+      `).run(item.id, BigInt(tagRow.id), ctx.userId, visibility);
 
       // Tagging counts as an interaction.
       markViewed(sqlite, ctx.userId, item.id);
@@ -1540,12 +1573,15 @@ export const mediaRouter = router({
       const sqlite = getRawSqlite(slug);
       const normalized = input.name.trim().toLowerCase();
 
+      // Only remove the CALLER's own link — a user can't delete someone else's
+      // tag (and can't see it anyway).
       sqlite.prepare(`
         DELETE FROM media_tags
         WHERE media_item_id = (SELECT id FROM media_items WHERE uuid = ?)
           AND tag_id = (SELECT id FROM tags WHERE user_id = 1 AND name = ?)
           AND source = 'user'
-      `).run(input.uuid, normalized);
+          AND created_by = ?
+      `).run(input.uuid, normalized, ctx.userId);
 
       publishToAll({
         sessionId: ctx.sessionId,
@@ -1555,20 +1591,57 @@ export const mediaRouter = router({
       return { uuid: input.uuid, tag: normalized };
     }),
 
+  // Toggle one of YOUR tags between 'shared' (visible to other users + in their
+  // facets) and 'private' (only you see it). Search is global either way — this
+  // only controls visibility. Owner-only.
+  setTagVisibility: publicProcedure
+    .input(z.object({
+      uuid: z.string(),
+      name: z.string(),
+      shared: z.boolean(),
+      librarySlug: z.string().optional(),
+    }))
+    .mutation(({ input, ctx }) => {
+      const slug = input.librarySlug ?? ctx.library.slug;
+      const sqlite = getRawSqlite(slug);
+      const normalized = input.name.trim().toLowerCase();
+
+      sqlite.prepare(`
+        UPDATE media_tags
+        SET visibility = ?
+        WHERE media_item_id = (SELECT id FROM media_items WHERE uuid = ?)
+          AND tag_id = (SELECT id FROM tags WHERE user_id = 1 AND name = ?)
+          AND source = 'user'
+          AND created_by = ?
+      `).run(input.shared ? 'shared' : 'private', input.uuid, normalized, ctx.userId);
+
+      publishToAll({
+        sessionId: ctx.sessionId,
+        event: { type: 'item.tag.changed', librarySlug: slug, uuid: input.uuid },
+      });
+
+      return { uuid: input.uuid, tag: normalized, shared: input.shared };
+    }),
+
   /** An item's tags (user + auto), for the in-viewer tag panel. Lightweight
    *  vs. getDetails, which pulls AI metadata / faces / transcript too. */
   listTags: publicProcedure
     .input(z.object({ uuid: z.string(), librarySlug: z.string().optional() }))
     .query(({ input, ctx }) => {
       const sqlite = getRawSqlite(input.librarySlug ?? ctx.library.slug);
+      // Display scope: auto + SHARED user tags (anyone's) + this user's OWN.
+      // `mine` flags the editable ones (dedupe in the UI prefers mine). Others'
+      // private tags never appear here, though they still feed search invisibly.
       return sqlite.prepare(`
-        SELECT t.name, mt.source
+        SELECT t.name, mt.source, mt.visibility,
+               (mt.created_by = ?) AS mine
         FROM media_tags mt
         JOIN tags t ON t.id = mt.tag_id
         JOIN media_items m ON m.id = mt.media_item_id
         WHERE m.uuid = ?
-        ORDER BY mt.source = 'user' DESC, t.name
-      `).all(input.uuid) as Array<{ name: string; source: 'user' | 'auto' }>;
+          AND (mt.source != 'user' OR mt.visibility = 'shared' OR mt.created_by = ?)
+        ORDER BY mine DESC, mt.source = 'user' DESC, t.name
+      `).all(ctx.userId, input.uuid, ctx.userId) as Array<{ name: string; source: 'user' | 'auto'; visibility: 'shared' | 'private'; mine: number }>;
     }),
 
   /** The library's most-used user tags — powers the quick scroll-wheel tag
@@ -1584,11 +1657,11 @@ export const mediaRouter = router({
         SELECT t.name, COUNT(*) AS n
         FROM media_tags mt
         JOIN tags t ON t.id = mt.tag_id
-        WHERE mt.source = 'user' AND TRIM(t.name) <> ''
+        WHERE mt.source = 'user' AND mt.created_by = ? AND TRIM(t.name) <> ''
         GROUP BY t.id
         ORDER BY n DESC, t.name ASC
         LIMIT ?
-      `).all(input.limit) as Array<{ name: string; n: number }>;
+      `).all(ctx.userId, input.limit) as Array<{ name: string; n: number }>;
       return rows.map((r) => r.name);
     }),
 

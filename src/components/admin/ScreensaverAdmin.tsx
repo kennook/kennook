@@ -111,9 +111,25 @@ export function ScreensaverAdmin() {
                 className="bg-zinc-900 border border-zinc-700 rounded-md px-3 py-2 text-sm text-zinc-100
                            outline-none focus:border-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {SCREENSAVER_LOOKS.map((l) => (
-                  <option key={l.key} value={l.key}>{l.label}</option>
-                ))}
+                {Array.from(
+                  SCREENSAVER_LOOKS.reduce((groups, l) => {
+                    const g = l.group ?? '';
+                    (groups.get(g) ?? groups.set(g, []).get(g)!).push(l);
+                    return groups;
+                  }, new Map<string, (typeof SCREENSAVER_LOOKS)[number][]>()),
+                ).map(([group, looks]) =>
+                  group ? (
+                    <optgroup key={group} label={group}>
+                      {looks.map((l) => (
+                        <option key={l.key} value={l.key}>{l.label}</option>
+                      ))}
+                    </optgroup>
+                  ) : (
+                    looks.map((l) => (
+                      <option key={l.key} value={l.key}>{l.label}</option>
+                    ))
+                  ),
+                )}
               </select>
             </div>
           </div>

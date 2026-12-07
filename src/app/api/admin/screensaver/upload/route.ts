@@ -14,7 +14,7 @@
 import { NextRequest } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import { requireAdmin } from '@/server/admin/require-admin';
@@ -25,37 +25,45 @@ import { createScreensaver, removeScreensaver, screensaverDir, enqueueTranscode 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// Screensaver SOURCES should be short loops. A generous cap that still rejects
-// someone trying to store a whole movie; the encoded output is duration-clamped
-// separately (see MAX_DURATION_SEC in server/screensavers.ts).
-const MAX_BYTES = 1 * 1024 * 1024 * 1024; // 1 GB
+// Screensaver SOURCES should be short loops, but 4K stock footage is easily a
+// couple of GB. Generous cap that still rejects a whole movie; the encoded
+// output is duration-clamped separately (see MAX_DURATION_SEC in
+// server/screensavers.ts), so a big source only costs upload + temp disk.
+const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
+
+// The file arrives as the raw request body (not multipart) with its name in the
+// query string — so we stream it straight to disk instead of buffering the
+// whole thing into memory via `req.formData()` (which would spike GBs of RAM on
+// a large source). The byte cap is enforced as it streams, so there's no need to
+// know the size up front.
+const TOO_LARGE = 'KN_TOO_LARGE';
 
 export async function POST(req: NextRequest): Promise<Response> {
   const guard = requireAdmin(req);
   if (guard.response) return guard.response;
 
-  let form: FormData;
-  try { form = await req.formData(); }
-  catch { return Response.json({ error: 'Expected multipart/form-data' }, { status: 400 }); }
+  const filename = req.nextUrl.searchParams.get('filename') ?? '';
+  const name = (req.nextUrl.searchParams.get('name') ?? '').trim();
 
-  const file = form.get('file');
-  const name = String(form.get('name') ?? '').trim();
-
-  if (!(file instanceof File)) {
-    return Response.json({ error: 'Missing file' }, { status: 400 });
-  }
-  const ext = path.extname(file.name).toLowerCase();
+  const ext = path.extname(filename).toLowerCase();
   if (kindForExt(ext) !== 'video') {
     return Response.json(
-      { error: `Unsupported file type "${ext || file.name}". Upload a video (mp4, mov, m4v, webm).` },
+      { error: `Unsupported file type "${ext || filename}". Upload a video (mp4, mov, m4v, webm).` },
       { status: 415 },
     );
   }
-  if (file.size > MAX_BYTES) {
+
+  // Cheap early reject when the browser declares an oversize body, before we
+  // bother creating the clip or streaming a doomed upload.
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_BYTES) {
     return Response.json(
-      { error: `File too large (${(file.size / 1e9).toFixed(2)} GB). Max ${(MAX_BYTES / 1e9).toFixed(0)} GB.` },
+      { error: `File too large (${(declared / 1e9).toFixed(2)} GB). Max ${(MAX_BYTES / 1e9).toFixed(0)} GB.` },
       { status: 413 },
     );
+  }
+  if (!req.body) {
+    return Response.json({ error: 'Missing file body' }, { status: 400 });
   }
 
   // ffmpeg is the same system binary the indexer relies on. Fail fast with a
@@ -68,16 +76,34 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  const clip = createScreensaver(name || file.name.replace(/\.[^.]+$/, ''));
+  const clip = createScreensaver(name || filename.replace(/\.[^.]+$/, '') || 'screensaver');
   const sourcePath = path.join(screensaverDir(clip.id), `source${ext}`);
+
+  // Enforce the cap mid-stream (guards against an absent or lying
+  // Content-Length): abort the pipeline the moment we cross MAX_BYTES.
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      received += chunk.length;
+      if (received > MAX_BYTES) { cb(new Error(TOO_LARGE)); return; }
+      cb(null, chunk);
+    },
+  });
 
   try {
     await pipeline(
-      Readable.fromWeb(file.stream() as unknown as NodeWebReadableStream),
+      Readable.fromWeb(req.body as unknown as NodeWebReadableStream),
+      limiter,
       fs.createWriteStream(sourcePath),
     );
   } catch (err) {
-    removeScreensaver(clip.id); // roll back the registry entry + dir
+    removeScreensaver(clip.id); // roll back the registry entry + partial file + dir
+    if (err instanceof Error && err.message === TOO_LARGE) {
+      return Response.json(
+        { error: `File too large (over ${(MAX_BYTES / 1e9).toFixed(0)} GB). Upload was stopped.` },
+        { status: 413 },
+      );
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return Response.json({ error: `Failed to save file: ${msg}` }, { status: 500 });
   }

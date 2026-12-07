@@ -81,6 +81,16 @@ export const CONFIG_SCHEMA: ConfigItem[] = [
       'bookmark.',
     default: true,
   },
+  {
+    key: 'tags.defaultShared',
+    label: 'Tags shared by default',
+    description:
+      'When someone tags an item, default it to "shared" — other users see the ' +
+      'tag on the item and in their facets. Off → new tags default to private ' +
+      '(only the creator sees them). Tags are globally searchable either way; ' +
+      'this only controls visibility. It’s a toggle per tag.',
+    default: true,
+  },
 ];
 
 const SCHEMA_BY_KEY = new Map(CONFIG_SCHEMA.map((c) => [c.key, c]));
