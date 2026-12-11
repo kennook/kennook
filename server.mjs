@@ -87,9 +87,88 @@ await app.prepare();
 
 function onRequest(req, res) {
   if (req.httpVersionMajor >= 2) adaptHttp2(req, res);
+  // LAN request: this header is only ever set by the relayed listener below.
+  delete req.headers['x-kennook-relayed'];
+  dispatch(req, res);
+}
+
+function dispatch(req, res) {
   handle(req, res).catch((e) => {
     console.error('[request] handler error:', e);
     try { if (!res.headersSent) res.statusCode = 500; res.end('Internal Server Error'); } catch { /* already gone */ }
+  });
+}
+
+// ── Remote access (cloud relay) ─────────────────────────────────────────────
+// Remote browsers reach us through an outbound tunnel (cloud-tunnel.mjs) whose
+// streams land on a SEPARATE loopback-only TLS listener. Same cert, same app —
+// but every request is marked relayed and must pass the remote-access gate
+// (src/server/relay-gate.ts): real password-protected sessions only.
+
+/** local socket port → remote client IP (the tunnel knows it; TLS hides it). */
+const relayedClientIp = new Map();
+/** Sign-in attempts per remote IP — slows password guessing over the internet. */
+const signInAttempts = new Map();
+const SIGNIN_WINDOW_MS = 10 * 60_000;
+const SIGNIN_MAX = 10;
+
+function signInLimited(ip) {
+  const now = Date.now();
+  const hits = (signInAttempts.get(ip) ?? []).filter((t) => now - t < SIGNIN_WINDOW_MS);
+  hits.push(now);
+  signInAttempts.set(ip, hits);
+  if (signInAttempts.size > 10_000) signInAttempts.clear();
+  return hits.length > SIGNIN_MAX;
+}
+
+function onRelayedRequest(req, res) {
+  if (req.httpVersionMajor >= 2) adaptHttp2(req, res);
+  const ip = relayedClientIp.get(req.socket?.remotePort) ?? '';
+  req.headers['x-kennook-relayed'] = '1';
+  if (ip) req.headers['x-forwarded-for'] = ip;
+  const gate = globalThis.__kennookRelayGate;
+  const verdict = gate
+    ? gate(req.method, req.url ?? '/', req.headers.cookie, req.headers.accept)
+    : { allow: false, status: 503 }; // gate not installed yet → fail closed
+  if (verdict.allow && req.method === 'POST' && (req.url ?? '').split('?')[0] === '/api/auth/select' && signInLimited(ip || '?')) {
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '600' });
+    res.end(JSON.stringify({ error: 'Too many sign-in attempts. Try again in a few minutes.' }));
+    return;
+  }
+  if (!verdict.allow) {
+    const headers = { 'cache-control': 'no-store' };
+    if (verdict.location) headers.location = verdict.location;
+    else headers['content-type'] = 'application/json';
+    res.writeHead(verdict.status, headers);
+    res.end(verdict.location ? '' : JSON.stringify({ error: 'Sign in required.' }));
+    return;
+  }
+  dispatch(req, res);
+}
+
+let relayedServer = null;
+let relayedPort = null;
+
+function startRelayed() {
+  if (process.env.KENNOOK_CLOUD_ENABLED !== '1') return;
+  relayedServer = createSecureServer(
+    { ...loadCert(), allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
+    onRelayedRequest,
+  );
+  relayedServer.on('sessionError', () => {});
+  relayedServer.on('error', (e) => console.error('[relay listener error]', e.message));
+  relayedServer.on('connection', (sock) => {
+    const port = sock.remotePort;
+    sock.once('close', () => relayedClientIp.delete(port));
+  });
+  relayedServer.listen(0, '127.0.0.1', async () => {
+    relayedPort = relayedServer.address().port;
+    const { startTunnel } = await import('./cloud-tunnel.mjs');
+    startTunnel({
+      credsFile: path.join(DATA_ROOT, 'cloud', 'agent.json'),
+      localPort: () => relayedPort,
+      onUpstream: (port, ip) => { if (ip) relayedClientIp.set(port, ip); },
+    });
   });
 }
 
@@ -103,7 +182,12 @@ function watchCert(server) {
       if (file && !/^(fullchain\.pem|key\.pem)$/.test(file)) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
-        try { server.setSecureContext(loadCert()); console.log('[tls] certificate reloaded'); }
+        try {
+          const ctx = loadCert();
+          server.setSecureContext(ctx);
+          relayedServer?.setSecureContext(ctx);
+          console.log('[tls] certificate reloaded');
+        }
         catch (e) { console.error('[tls] cert reload failed:', e.message); }
       }, 1000);
     });
@@ -139,6 +223,7 @@ function startTls() {
   });
   watchCert(server);
   maybeRedirect();
+  startRelayed();
 }
 
 if (haveCert()) {

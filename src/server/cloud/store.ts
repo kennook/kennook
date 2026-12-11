@@ -27,6 +27,8 @@ export interface AgentCreds {
   vanity?: string | null;
   /** The spine's vanity zone (`kennook.net`) — the suffix for the name picker. */
   vanityZone?: string | null;
+  /** Relay host to tunnel to for remote access (server.mjs → cloud-tunnel.mjs). */
+  relayHost?: string | null;
 }
 
 export interface CloudFeatures {

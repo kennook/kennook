@@ -211,8 +211,10 @@ async function beat(): Promise<void> {
     // released) — a change makes the cert stale, which maybeObtainCert handles.
     const vanity = r.vanity?.hostname ?? null;
     const vanityZone = r.vanity_zone ?? null;
-    if ((creds.vanity ?? null) !== vanity || (creds.vanityZone ?? null) !== vanityZone) {
-      writeAgentCreds({ ...creds, vanity, vanityZone });
+    const relayHost = r.relay?.host ?? null;
+    if ((creds.vanity ?? null) !== vanity || (creds.vanityZone ?? null) !== vanityZone
+      || (creds.relayHost ?? null) !== relayHost) {
+      writeAgentCreds({ ...creds, vanity, vanityZone, relayHost });
     }
     lastError = null;
     // Renewal seam: a cheap freshness check that self-skips unless the cert is

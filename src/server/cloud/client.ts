@@ -74,6 +74,8 @@ export interface HeartbeatResp {
   entitlements_ttl: number;
   vanity?: { name: string; hostname: string } | null;
   vanity_zone?: string | null;
+  /** Remote-access relay this agent should hold a tunnel to (null = none). */
+  relay?: { host: string } | null;
   commands: unknown[];
   server_time: string;
 }

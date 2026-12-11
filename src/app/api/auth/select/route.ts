@@ -35,6 +35,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (!known) {
     return Response.json({ error: 'User not found' }, { status: 404 });
   }
+  // Over the internet (cloud relay) only password-protected accounts may sign
+  // in — a password-less account is open to anyone who can reach the page.
+  if (req.headers.get('x-kennook-relayed') === '1' && !userHasPassword(userId!)) {
+    return Response.json(
+      { error: 'This account has no password. Set one on your home network to sign in remotely.' },
+      { status: 403 },
+    );
+  }
   if (userHasPassword(userId!) && !verifyUserPassword(userId!, body.password ?? '')) {
     return Response.json({ error: 'Incorrect password' }, { status: 401 });
   }

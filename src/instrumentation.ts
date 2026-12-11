@@ -12,6 +12,12 @@
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
 
+  // Remote-access gate for relayed requests (server.mjs reads it off globalThis;
+  // until it's installed, relayed requests are refused — fail closed).
+  void import('@/server/relay-gate')
+    .then(({ installRelayGate }) => installRelayGate())
+    .catch((err) => console.error('[startup] relay gate failed:', err));
+
   // mDNS advertise + the "connect a device" banner. Fire-and-forget.
   void import('@/server/discovery')
     .then(({ startDiscovery }) => startDiscovery())
