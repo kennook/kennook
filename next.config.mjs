@@ -78,9 +78,13 @@ const nextConfig = {
   // KENNOOK_BUILD_STAGING=1 to build into `.next-prod-staging` instead, so
   // the rebuild never disturbs the live `.next-prod` the prod server serves
   // from — it's swapped into place only at the very end (see scripts/upgrade.ts).
-  distDir: process.env.KENNOOK_BUILD_STAGING === '1'
-    ? '.next-prod-staging'
-    : process.env.KENNOOK_PROD === '1' ? '.next-prod' : '.next',
+  // KENNOOK_DIST_DIR is an explicit escape hatch for running an extra server
+  // alongside the usual dev/prod pair (e.g. a cloud-test dev server on its own
+  // port) without sharing — and clobbering — their build dirs.
+  distDir: process.env.KENNOOK_DIST_DIR
+    ?? (process.env.KENNOOK_BUILD_STAGING === '1'
+      ? '.next-prod-staging'
+      : process.env.KENNOOK_PROD === '1' ? '.next-prod' : '.next'),
 };
 
 export default nextConfig;
