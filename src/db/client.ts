@@ -74,7 +74,7 @@ export function ensureLibraryUser(sqlite: ReturnType<typeof getRawSqlite>, userI
 
 // Versioned migrations. Each step bumps PRAGMA user_version after running so
 // it's idempotent. To add a new migration: append a new branch, bump LATEST.
-const LATEST_SCHEMA_VERSION = 32;
+const LATEST_SCHEMA_VERSION = 34;
 
 function applyMigrations(sqlite: DatabaseSync) {
   // Try/catch column additions are kept around for DBs created before we
@@ -700,6 +700,82 @@ function applyMigrations(sqlite: DatabaseSync) {
   if (version < 32) {
     try { sqlite.exec('ALTER TABLE media_items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
     version = 32;
+  }
+
+  // ── v33: allow a -1 "dislike" in media_likes. The v4 table had
+  // CHECK (count > 0 AND count <= 5); a thumbs-down now stores -1 in the same
+  // per-user row (mutually exclusive with a like). SQLite can't alter a CHECK
+  // in place, so rebuild the table — nothing references media_likes, so the
+  // drop/rename is safe — preserving every existing like. 0 stays disallowed:
+  // the app deletes the row to clear a rating.
+  if (version < 33) {
+    sqlite.exec('BEGIN');
+    try {
+      sqlite.exec(`
+        CREATE TABLE media_likes_v33 (
+          user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          media_item_id  INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+          count          INTEGER NOT NULL CHECK (count >= -1 AND count <= 5 AND count != 0),
+          updated_at     INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+          PRIMARY KEY (user_id, media_item_id)
+        );
+        INSERT INTO media_likes_v33 (user_id, media_item_id, count, updated_at)
+          SELECT user_id, media_item_id, count, updated_at FROM media_likes;
+        DROP TABLE media_likes;
+        ALTER TABLE media_likes_v33 RENAME TO media_likes;
+        CREATE INDEX IF NOT EXISTS media_likes_user_count_idx ON media_likes(user_id, count);
+        CREATE INDEX IF NOT EXISTS media_likes_item_idx ON media_likes(media_item_id);
+      `);
+      sqlite.exec('COMMIT');
+    } catch (e) {
+      sqlite.exec('ROLLBACK');
+      throw e;
+    }
+    version = 33;
+  }
+
+  // ── v34: per-user tag ownership + visibility. Until now every media_tags link
+  // was communal (the tag row is created under user_id=1). We add `created_by`
+  // (who applied this tag to this item) and `visibility` ('shared'|'private'),
+  // and widen the PK to (media_item_id, tag_id, created_by) so two users can
+  // apply the same tag independently. Semantics (enforced in the router) — full
+  // parity with media_bookmarks:
+  //   • display — auto/transcript tags + SHARED user tags (anyone's) + this
+  //     user's OWN (source != 'user' OR visibility='shared' OR created_by=me);
+  //     others' PRIVATE tags are never shown.
+  //   • search  — GLOBAL: every tag (anyone's, shared or private) makes its item
+  //     findable. visibility gates only who SEES the tag, never findability.
+  // Existing links backfill to created_by=1 (the library/admin) + 'shared', so
+  // nothing disappears and today's cross-user search behaviour is preserved;
+  // only NEW tags carry real per-user ownership. Auto/transcript enrichment keeps
+  // inserting without these columns — the DEFAULTs (1, 'shared') apply. SQLite
+  // can't widen a PK in place, so rebuild (mirrors the v33 media_likes rebuild).
+  if (version < 34) {
+    sqlite.exec('BEGIN');
+    try {
+      sqlite.exec(`
+        CREATE TABLE media_tags_v34 (
+          media_item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+          tag_id        INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+          confidence    REAL,
+          source        TEXT NOT NULL DEFAULT 'auto',
+          created_by    INTEGER NOT NULL DEFAULT 1,
+          visibility    TEXT NOT NULL DEFAULT 'shared' CHECK(visibility IN ('shared','private')),
+          PRIMARY KEY (media_item_id, tag_id, created_by)
+        );
+        INSERT INTO media_tags_v34 (media_item_id, tag_id, confidence, source, created_by, visibility)
+          SELECT media_item_id, tag_id, confidence, source, 1, 'shared' FROM media_tags;
+        DROP TABLE media_tags;
+        ALTER TABLE media_tags_v34 RENAME TO media_tags;
+        CREATE INDEX IF NOT EXISTS media_tags_tag_idx ON media_tags(tag_id);
+        CREATE INDEX IF NOT EXISTS media_tags_item_owner_idx ON media_tags(media_item_id, created_by);
+      `);
+      sqlite.exec('COMMIT');
+    } catch (e) {
+      sqlite.exec('ROLLBACK');
+      throw e;
+    }
+    version = 34;
   }
 
   if (version !== LATEST_SCHEMA_VERSION) {

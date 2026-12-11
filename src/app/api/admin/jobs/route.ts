@@ -11,7 +11,7 @@
 
 import { NextRequest } from 'next/server';
 import { requireAdmin } from '@/server/admin/require-admin';
-import { getJobDefinition, expandCommand } from '@/server/admin/job-catalog';
+import { getJobDefinition, expandCommand, orderStepsForRun } from '@/server/admin/job-catalog';
 import { enqueue, isPaused, ensureRunnerStarted } from '@/server/admin/job-runner';
 import { listJobs, type AdminJobRow } from '@/server/admin/job-store';
 
@@ -39,11 +39,18 @@ export async function POST(req: NextRequest): Promise<Response> {
   const guard = requireAdmin(req);
   if (guard.response) return guard.response;
 
-  let body: { command?: string; args?: Record<string, unknown>; storageId?: number };
+  let body: { command?: string; commands?: unknown; args?: Record<string, unknown>; storageId?: number };
   try { body = await req.json(); }
   catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }); }
 
-  if (typeof body.command !== 'string' || !body.command) {
+  // Two run shapes:
+  //   { command }   → a single step or an aggregate (expanded to its steps).
+  //   { commands }  → a hand-picked, pre-ordered subset (the run tree's
+  //                   "Run selected" with the user's custom step order).
+  const explicit = Array.isArray(body.commands)
+    ? body.commands.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : null;
+  if (!explicit?.length && (typeof body.command !== 'string' || !body.command)) {
     return Response.json({ error: 'Missing command' }, { status: 400 });
   }
 
@@ -53,10 +60,13 @@ export async function POST(req: NextRequest): Promise<Response> {
     ? body.storageId
     : null;
 
-  // Expand aggregates (enrich:all, backfill:all, setup) into discrete steps
-  // so each runs as its own queued job. Non-aggregates expand to themselves.
+  // Expand aggregates (enrich:all, backfill:all, setup) into discrete steps so
+  // each runs as its own queued job. A `commands` subset is topologically
+  // sorted so hard prerequisites still run first (user order breaks ties).
   const rawArgs = body.args ?? {};
-  const steps = expandCommand(body.command);
+  const steps = explicit?.length
+    ? orderStepsForRun(explicit)
+    : expandCommand(body.command as string);
 
   const created: AdminJobRow[] = [];
   // Map each step to its enqueued job id so a dependent step can reference the

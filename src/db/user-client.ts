@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { hashSecret } from '@/server/secret-hash';
+import { slugify } from '@/lib/slugify';
 
 const DATA_ROOT = process.env.KENNOOK_DATA_ROOT ?? './data';
 const USER_DB_PATH = path.join(DATA_ROOT, 'user.db');
@@ -32,7 +33,7 @@ export function getUserSqlite(): DatabaseSync {
   return db;
 }
 
-const LATEST_USER_SCHEMA_VERSION = 15;
+const LATEST_USER_SCHEMA_VERSION = 16;
 
 function initUserSchema(db: DatabaseSync) {
   // Base tables (idempotent — IF NOT EXISTS). For new DBs the column set is
@@ -282,6 +283,33 @@ function initUserSchema(db: DatabaseSync) {
   if (version < 15) {
     try { db.exec(`ALTER TABLE admin_jobs ADD COLUMN depends_on_json TEXT`); } catch {}
     version = 15;
+  }
+
+  // v15 → v16: vanity URLs for saved searches. `slug` is a per-user URL-safe
+  // handle (so `/s/<slug>` resolves a saved search for the signed-in user).
+  // Backfill existing rows from their name in JS, deduping per user so the
+  // lookup index can rely on (user_id, slug) being unique per user. New rows
+  // get their slug from the router's slugify + dedupe on write.
+  if (version < 16) {
+    try { db.exec(`ALTER TABLE saved_searches ADD COLUMN slug TEXT`); } catch {}
+    try {
+      const rows = db.prepare(
+        `SELECT id, user_id, name FROM saved_searches WHERE slug IS NULL OR slug = '' ORDER BY user_id, id`,
+      ).all() as Array<{ id: number; user_id: number; name: string }>;
+      const seen = new Map<number, Set<string>>(); // user_id → used slugs
+      const setSlug = db.prepare(`UPDATE saved_searches SET slug = ? WHERE id = ?`);
+      for (const r of rows) {
+        const used = seen.get(r.user_id) ?? new Set<string>();
+        let slug = slugify(r.name);
+        let n = 2;
+        while (used.has(slug)) slug = `${slugify(r.name)}-${n++}`;
+        used.add(slug);
+        seen.set(r.user_id, used);
+        setSlug.run(slug, r.id);
+      }
+    } catch { /* best-effort backfill — writes still dedupe going forward */ }
+    db.exec(`CREATE INDEX IF NOT EXISTS saved_searches_user_slug_idx ON saved_searches(user_id, slug)`);
+    version = 16;
   }
 
   if (version !== LATEST_USER_SCHEMA_VERSION) {

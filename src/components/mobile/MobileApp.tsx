@@ -181,7 +181,10 @@ export function MobileApp() {
   const config = trpc.config.list.useQuery(undefined, { staleTime: 30_000 });
   const screensaverEnabled =
     config.data?.find((c) => c.key === 'screensaver.enabled')?.value ?? true;
-  useSyncEvent('config.changed', () => { void trpcUtils.config.list.invalidate(); });
+  useSyncEvent('config.changed', () => {
+    void trpcUtils.config.list.invalidate();
+    void trpcUtils.config.screensaverLook.invalidate();
+  });
 
   // The one signal that shows/hides it: a `screensaver` event from any device
   // (desktop shortcut/hot-corner, or another screen). Gated by the instance

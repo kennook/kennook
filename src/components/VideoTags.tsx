@@ -43,6 +43,7 @@ export function VideoTags({ uuid, librarySlug, focusSignal, onDone }: Props) {
 
   const addTag = trpc.media.addUserTag.useMutation({ onSuccess: invalidate });
   const removeTag = trpc.media.removeUserTag.useMutation({ onSuccess: invalidate });
+  const setVis = trpc.media.setTagVisibility.useMutation({ onSuccess: invalidate });
   const [input, setInput] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -71,7 +72,15 @@ export function VideoTags({ uuid, librarySlug, focusSignal, onDone }: Props) {
     inputRef.current?.focus();
   };
 
-  const list = tags.data ?? [];
+  // Dedupe by name, preferring the user row (listTags returns user tags first),
+  // so a concept that's both an AI auto-tag and your own tag shows once — as
+  // your editable, visibility-toggleable chip.
+  const seen = new Set<string>();
+  const list = (tags.data ?? []).filter((t) => {
+    if (seen.has(t.name)) return false;
+    seen.add(t.name);
+    return true;
+  });
 
   return (
     <div data-kn-chrome="" className="flex flex-col gap-1.5">
@@ -80,26 +89,46 @@ export function VideoTags({ uuid, librarySlug, focusSignal, onDone }: Props) {
       {list.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {list.map((t) => {
-            const isUser = t.source === 'user';
+            // Editable only if it's your own user tag. Others' SHARED tags show
+            // as read-only chips (auto/AI tags too); others' private tags never
+            // reach the client.
+            const editable = t.source === 'user' && !!t.mine;
+            const shared = t.visibility === 'shared';
             return (
               <span
                 key={`${t.source}-${t.name}`}
                 className={`px-1.5 py-0.5 rounded text-[10px] border inline-flex items-center gap-1
-                            ${isUser
+                            ${editable
                               ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
                               : 'bg-zinc-800 text-zinc-300 border-zinc-700/50'}`}
               >
                 {t.name}
-                {isUser && (
-                  <button
-                    onClick={() => removeTag.mutate({ uuid, librarySlug, name: t.name })}
-                    disabled={removeTag.isPending}
-                    className="text-emerald-500 hover:text-emerald-200 leading-none ml-0.5"
-                    title="Remove tag"
-                    aria-label="Remove tag"
-                  >
-                    ×
-                  </button>
+                {editable && (
+                  <>
+                    {/* Shared ↔ private: controls whether OTHER users see this
+                        tag (and get it in their facets). Search is global either
+                        way. */}
+                    <button
+                      onClick={() => setVis.mutate({ uuid, librarySlug, name: t.name, shared: !shared })}
+                      disabled={setVis.isPending}
+                      className={`leading-none ${shared ? 'text-emerald-400 hover:text-emerald-200' : 'text-zinc-500 hover:text-zinc-300'}`}
+                      title={shared
+                        ? 'Visible to other users — click to make private (only you see it)'
+                        : 'Private: only you see it — click to share (other users see it too)'}
+                      aria-label={shared ? 'Tag is shared with others; make private' : 'Tag is private; share with others'}
+                    >
+                      {shared ? <GlobeIcon /> : <LockIcon />}
+                    </button>
+                    <button
+                      onClick={() => removeTag.mutate({ uuid, librarySlug, name: t.name })}
+                      disabled={removeTag.isPending}
+                      className="text-emerald-500 hover:text-emerald-200 leading-none"
+                      title="Remove tag"
+                      aria-label="Remove tag"
+                    >
+                      ×
+                    </button>
+                  </>
                 )}
               </span>
             );
@@ -144,5 +173,27 @@ export function VideoTags({ uuid, librarySlug, focusSignal, onDone }: Props) {
         />
       )}
     </div>
+  );
+}
+
+/** Shared → other users see this tag (and get it in their facets). */
+function GlobeIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18" />
+    </svg>
+  );
+}
+
+/** Private → only you see this tag. */
+function LockIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="5" y="11" width="14" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
   );
 }

@@ -109,11 +109,17 @@ export function CustomScreensaversCard() {
   });
 
   async function uploadOne(key: string, file: File) {
-    const form = new FormData();
-    form.set('file', file);
-    form.set('name', file.name.replace(/\.[^.]+$/, ''));
+    // Send the file as the raw request body (streamed from disk by the browser,
+    // not buffered into JS memory) with its name in the query string — the
+    // server streams it straight to disk. A multipart FormData body here would
+    // force the whole file into memory on both ends, which 4K sources blow past.
+    const qs = new URLSearchParams({ filename: file.name, name: file.name.replace(/\.[^.]+$/, '') });
     try {
-      const res = await fetch('/api/admin/screensaver/upload', { method: 'POST', body: form });
+      const res = await fetch(`/api/admin/screensaver/upload?${qs.toString()}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: file,
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
       // Registered server-side — drop the local row and let the list take over.
