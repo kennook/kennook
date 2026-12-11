@@ -17,7 +17,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { KenNookLogo } from '@/components/KenNookLogo';
 
 interface User { id: number; name: string; role: 'viewer' | 'admin'; hasPassword: boolean }
-interface Options { anonymousViewing: boolean; selfSignup: boolean }
+interface Options { anonymousViewing: boolean; selfSignup: boolean; remote?: boolean }
 
 const VIEWER_ID = 1; // the shared anonymous account — surfaced as the button, not the list
 
@@ -59,7 +59,8 @@ function LoginContent() {
     }
   }
 
-  const named = (users ?? []).filter((u) => u.id !== VIEWER_ID);
+  // From outside the home network only password-protected accounts can sign in.
+  const named = (users ?? []).filter((u) => u.id !== VIEWER_ID && (!options.remote || u.hasPassword));
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
@@ -71,7 +72,20 @@ function LoginContent() {
         {mode === 'choose' && (
           <>
             <h1 className="text-xl font-medium mb-1">Welcome</h1>
-            <p className="text-sm text-zinc-400 mb-5">Sign in, or continue anonymously.</p>
+            <p className="text-sm text-zinc-400 mb-5">
+              {options.anonymousViewing ? 'Sign in, or continue anonymously.' : 'Sign in to continue.'}
+            </p>
+            {options.remote && (
+              <p className="text-[11px] text-zinc-400 bg-zinc-950/60 ring-1 ring-zinc-800 rounded-lg px-3 py-2 mb-4 leading-relaxed">
+                You&apos;re connecting from outside the home network, so only accounts with a
+                password can sign in. Anonymous viewing works at home.
+              </p>
+            )}
+            {options.remote && users !== null && named.length === 0 && (
+              <p className="text-sm text-amber-400/90 mb-4">
+                No account has a password yet. Set one from the admin page on your home network.
+              </p>
+            )}
 
             {options.anonymousViewing && (
               <div className="mb-4">

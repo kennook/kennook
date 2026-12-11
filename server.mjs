@@ -140,7 +140,10 @@ function onRelayedRequest(req, res) {
     if (verdict.location) headers.location = verdict.location;
     else headers['content-type'] = 'application/json';
     res.writeHead(verdict.status, headers);
-    res.end(verdict.location ? '' : JSON.stringify({ error: 'Sign in required.' }));
+    const msg = verdict.status === 403
+      ? 'Not available from outside your home network — sign in with a password-protected account.'
+      : verdict.status === 503 ? 'Starting up — try again in a moment.' : 'Sign in required.';
+    res.end(verdict.location ? '' : JSON.stringify({ error: msg }));
     return;
   }
   dispatch(req, res);

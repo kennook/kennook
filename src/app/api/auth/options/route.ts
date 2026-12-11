@@ -8,9 +8,13 @@ import { getConfigValue } from '@/server/app-config';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET(): Promise<Response> {
+export async function GET(req: Request): Promise<Response> {
+  // Reached through the cloud relay (from the internet): anonymous viewing and
+  // self sign-up are refused there (src/server/relay-gate.ts), so don't offer them.
+  const remote = req.headers.get('x-kennook-relayed') === '1';
   return Response.json({
-    anonymousViewing: getConfigValue('auth.anonymousViewing'),
-    selfSignup: getConfigValue('auth.selfSignup'),
+    anonymousViewing: !remote && getConfigValue('auth.anonymousViewing'),
+    selfSignup: !remote && getConfigValue('auth.selfSignup'),
+    remote,
   });
 }
