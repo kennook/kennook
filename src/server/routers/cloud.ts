@@ -1,6 +1,7 @@
+import { z } from 'zod';
 import { router, adminProcedure } from '@/server/trpc';
 import {
-  getCloudStatus, startEnrollment, cancelEnrollment, disconnect,
+  getCloudStatus, startEnrollment, cancelEnrollment, disconnect, claimVanity,
 } from '@/server/cloud/agent';
 import { obtainCertificate } from '@/server/cloud/certs';
 
@@ -25,4 +26,10 @@ export const cloudRouter = router({
    *  takes ~a minute, so we kick it off and let the card poll `status` while
    *  `certPending` is true, mirroring the enrollment flow. */
   requestCert: adminProcedure.mutation(() => { void obtainCertificate({ force: true }); return { started: true }; }),
+
+  /** Claim (or rename to) this instance's vanity hostname, e.g. `moises` →
+   *  moises.kennook.net. Re-issues the cert with the new name in the background. */
+  claimVanity: adminProcedure
+    .input(z.object({ name: z.string().trim().toLowerCase().min(3).max(32) }))
+    .mutation(({ input }) => claimVanity(input.name)),
 });

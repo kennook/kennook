@@ -72,6 +72,8 @@ export interface HeartbeatResp {
     features: { remoteAccess: boolean; cloudAI: boolean; metadataSync: boolean };
   };
   entitlements_ttl: number;
+  vanity?: { name: string; hostname: string } | null;
+  vanity_zone?: string | null;
   commands: unknown[];
   server_time: string;
 }
@@ -92,8 +94,8 @@ export function getMe(token: string): Promise<AgentMeResp> {
 // POST submits the agent's locally-generated CSR (field is `csr`); the spine
 // marks the row `issuing`, async-invokes the ACME issuer, and returns 202. GET
 // polls: `issued` carries the PEM under `certificate` (leaf+chain concatenated)
-// and the `domain`; otherwise `issuing`/`none`. There is NO error state — a
-// stuck `issuing` is surfaced by the caller's own timeout.
+// and the `domain`; `failed` carries the issuer's error; otherwise
+// `issuing`/`none` (a stuck `issuing` is still bounded by the caller's timeout).
 
 export interface SubmitCsrResp { status: 'issuing' }
 export function submitCsr(token: string, csr: string): Promise<SubmitCsrResp> {
@@ -107,7 +109,21 @@ export function submitCsr(token: string, csr: string): Promise<SubmitCsrResp> {
 export type PollCertResp =
   | { status: 'issued'; domain: string | null; certificate: string }
   | { status: 'issuing' }
+  | { status: 'failed'; error: string }
   | { status: 'none' };
 export function pollCert(token: string): Promise<PollCertResp> {
   return call<PollCertResp>('/agent/cert', { method: 'GET', headers: authHeaders(token) });
+}
+
+// ── Vanity hostname (bearer-token) ───────────────────────────────────────────
+// Claim (or rename to) `<name>.<vanity zone>`. Errors surface as the thrown
+// `spine /agent/vanity → <status> <code>` message: invalid_name / name_taken /
+// name_reserved.
+export interface ClaimVanityResp { vanity: { name: string; hostname: string } }
+export function claimVanity(token: string, name: string): Promise<ClaimVanityResp> {
+  return call<ClaimVanityResp>('/agent/vanity', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ name }),
+  });
 }

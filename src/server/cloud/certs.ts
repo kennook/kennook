@@ -20,6 +20,10 @@ import { readAgentCreds, readCertMeta, writeCert, type CertMeta } from './store'
 const POLL_INTERVAL_MS = 5_000;
 const POLL_TIMEOUT_MS = 180_000;                  // DNS-01 is ~40-60s; generous ceiling
 const RENEW_BEFORE_MS = 30 * 24 * 60 * 60 * 1000; // renew when <30 days remain
+// After a failed AUTOMATIC attempt, wait before the heartbeat tries again —
+// each attempt is a Let's Encrypt order, and LE rate-limits failures hard.
+// A manual (force) request from the admin card always goes through.
+const AUTO_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 
 export interface CertResult {
   ok: boolean;
@@ -35,6 +39,7 @@ export function agentCertDomain(hash: string): string | null {
 
 let inFlight: Promise<CertResult> | null = null;
 let lastError: string | null = null;
+let lastFailureAt = 0;
 
 /** Live cert state for the admin UI. */
 export function getCertState(): { pending: boolean; lastError: string | null; meta: CertMeta | null } {
@@ -52,7 +57,7 @@ async function loadForge() {
  * re-parse). SAN is the single wildcard `*.<hash>.<zone>` — DNS-01 authorizes
  * only within the delegated zone, so the SAN must match what the issuer orders.
  */
-async function generateKeyAndCsr(domain: string): Promise<{ keyPem: string; csrPem: string }> {
+async function generateKeyAndCsr(domain: string, vanity: string | null): Promise<{ keyPem: string; csrPem: string }> {
   const { privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -66,7 +71,8 @@ async function generateKeyAndCsr(domain: string): Promise<{ keyPem: string; csrP
   csr.setAttributes([
     {
       name: 'extensionRequest',
-      extensions: [{ name: 'subjectAltName', altNames: [{ type: 2, value: domain }] }],
+      // The spine only signs {own wildcard, own claimed vanity} — see the issuer.
+      extensions: [{ name: 'subjectAltName', altNames: [domain, ...(vanity ? [vanity] : [])].map((value) => ({ type: 2, value })) }],
     },
   ]);
   csr.sign(priv, forge.md.sha256.create());
@@ -96,23 +102,29 @@ export function obtainCertificate(opts: { force?: boolean } = {}): Promise<CertR
 }
 
 async function run(opts: { force?: boolean }): Promise<CertResult> {
-  if (!cloudConfigured()) return fail('cloud_disabled');
+  if (!cloudConfigured()) return skip('cloud_disabled');
   const creds = readAgentCreds();
-  if (!creds) return fail('not_enrolled');
+  if (!creds) return skip('not_enrolled');
   const domain = agentCertDomain(creds.hash);
-  if (!domain) return fail('no_cert_zone');
+  if (!domain) return skip('no_cert_zone');
 
-  // Already fresh enough?
+  const vanity = creds.vanity ?? null;
+
+  if (!opts.force && lastFailureAt && Date.now() - lastFailureAt < AUTO_RETRY_BACKOFF_MS) {
+    return { ok: false, error: lastError ?? 'backoff' };
+  }
+
+  // Already fresh enough — and covering the current vanity name?
   if (!opts.force) {
     const meta = readCertMeta();
-    if (meta?.notAfter && meta.notAfter - Date.now() > RENEW_BEFORE_MS) {
+    if (meta?.notAfter && meta.notAfter - Date.now() > RENEW_BEFORE_MS && (meta.vanity ?? null) === vanity) {
       lastError = null;
       return { ok: true, domain: meta.domain, notAfter: meta.notAfter };
     }
   }
 
   try {
-    const { keyPem, csrPem } = await generateKeyAndCsr(domain);
+    const { keyPem, csrPem } = await generateKeyAndCsr(domain, vanity);
     await submitCsr(creds.token, csrPem);
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;
@@ -121,11 +133,13 @@ async function run(opts: { force?: boolean }): Promise<CertResult> {
       const r = await pollCert(creds.token);
       if (r.status === 'issued') {
         const notAfter = certNotAfter(r.certificate);
-        const meta: CertMeta = { domain: r.domain ?? domain, issuedAt: Date.now(), notAfter };
+        const meta: CertMeta = { domain: r.domain ?? domain, vanity, issuedAt: Date.now(), notAfter };
         writeCert(keyPem, r.certificate, meta);
         lastError = null;
+        lastFailureAt = 0;
         return { ok: true, domain: meta.domain, notAfter };
       }
+      if (r.status === 'failed') return fail(r.error);
       if (Date.now() > deadline) return fail('issuance_timeout');
       // `issuing` / `none` → keep waiting until issued or the deadline.
     }
@@ -134,7 +148,14 @@ async function run(opts: { force?: boolean }): Promise<CertResult> {
   }
 }
 
+/** A precondition isn't met — nothing was attempted, so no backoff. */
+function skip(error: string): CertResult {
+  lastError = error;
+  return { ok: false, error };
+}
+
 function fail(error: string): CertResult {
   lastError = error;
+  lastFailureAt = Date.now();
   return { ok: false, error };
 }

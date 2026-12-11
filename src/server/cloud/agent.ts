@@ -13,7 +13,7 @@
 import os from 'node:os';
 import { KENNOOK_VERSION, KENNOOK_BUILD_ID } from '@/lib/version';
 import { cloudConfigured, CLOUD_CERT_ZONE, HEARTBEAT_INTERVAL_MS } from './config';
-import { enrollStart, enrollPoll, heartbeat } from './client';
+import { enrollStart, enrollPoll, heartbeat, claimVanity as claimVanityApi } from './client';
 import { obtainCertificate, getCertState } from './certs';
 import {
   readAgentCreds, writeAgentCreds, clearAgentCreds,
@@ -55,6 +55,10 @@ export interface CloudStatus {
   pending: { userCode: string; verificationUri: string } | null;
   entitlements: Entitlements | null;
   certZone: string | null; // cert-plane zone if issuance is configured
+  /** Claimed vanity hostname (`moises.kennook.net`), or null. */
+  vanity: string | null;
+  /** Suffix for the name picker (`kennook.net`); null until the spine offers names. */
+  vanityZone: string | null;
   cert: CertStatus | null; // the installed wildcard cert, if any
   certPending: boolean;    // an issuance/renewal is in flight
   certError: string | null;
@@ -77,13 +81,17 @@ function isPublishableIpv4(ip: string): boolean {
   return true;
 }
 
-function secureUrls(certDomain: string): string[] {
+function secureUrls(certDomain: string, vanity: string | null): string[] {
   const base = certDomain.replace(/^\*\./, '');
   const port = Number(process.env.KENNOOK_TLS_PORT ?? 443);
   const suffix = port === 443 ? '' : `:${port}`;
-  return localIps()
-    .filter(isPublishableIpv4)
-    .map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`);
+  return [
+    // The friendly name first — but only once the installed cert covers it.
+    ...(vanity ? [`https://${vanity}${suffix}`] : []),
+    ...localIps()
+      .filter(isPublishableIpv4)
+      .map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`),
+  ];
 }
 
 export function getCloudStatus(): CloudStatus {
@@ -97,10 +105,12 @@ export function getCloudStatus(): CloudStatus {
     pending: pending ? { userCode: pending.userCode, verificationUri: pending.verificationUri } : null,
     entitlements: creds ? readEntitlements() : null,
     certZone: CLOUD_CERT_ZONE || null,
+    vanity: creds?.vanity ?? null,
+    vanityZone: creds?.vanityZone ?? null,
     cert: cs.meta ? { domain: cs.meta.domain, notAfter: cs.meta.notAfter, issuedAt: cs.meta.issuedAt } : null,
     certPending: cs.pending,
     certError: cs.lastError,
-    secureUrls: cs.meta ? secureUrls(cs.meta.domain) : [],
+    secureUrls: cs.meta ? secureUrls(cs.meta.domain, cs.meta.vanity ?? null) : [],
     tlsActive: process.env.KENNOOK_TLS_ACTIVE === '1',
     lastError,
   };
@@ -197,6 +207,13 @@ async function beat(): Promise<void> {
       ttl: r.entitlements_ttl,
     };
     writeEntitlements(ent);
+    // Mirror the spine's view of our vanity name (claimed/renamed elsewhere, or
+    // released) — a change makes the cert stale, which maybeObtainCert handles.
+    const vanity = r.vanity?.hostname ?? null;
+    const vanityZone = r.vanity_zone ?? null;
+    if ((creds.vanity ?? null) !== vanity || (creds.vanityZone ?? null) !== vanityZone) {
+      writeAgentCreds({ ...creds, vanity, vanityZone });
+    }
     lastError = null;
     // Renewal seam: a cheap freshness check that self-skips unless the cert is
     // missing or within its renew window. (commands[] is still an empty stub —
@@ -227,4 +244,28 @@ function stopHeartbeat(): void {
 export function startCloudAgent(): void {
   if (!cloudConfigured()) return;
   if (readAgentCreds()) { startHeartbeat(); maybeObtainCert(); }
+}
+
+// ── Vanity hostname ──────────────────────────────────────────────────────────
+
+/** Claim (or rename to) `<name>.<vanity zone>`, then re-issue the cert so it
+ *  carries the new name as a 2nd SAN. Throws a user-facing message on failure. */
+export async function claimVanity(name: string): Promise<{ hostname: string }> {
+  if (!cloudConfigured()) throw new Error('Cloud is not enabled on this instance.');
+  const creds = readAgentCreds();
+  if (!creds) throw new Error('Connect this instance to the cloud first.');
+  try {
+    const r = await claimVanityApi(creds.token, name);
+    writeAgentCreds({ ...creds, vanity: r.vanity.hostname });
+    if (CLOUD_CERT_ZONE) void obtainCertificate({ force: true });
+    return { hostname: r.vanity.hostname };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes('name_taken')) throw new Error('That name is already taken.');
+    if (msg.includes('name_reserved')) throw new Error('That name is reserved.');
+    if (msg.includes('invalid_name')) {
+      throw new Error('Use 3–32 lowercase letters, numbers or single hyphens, starting with a letter.');
+    }
+    throw new Error(`Couldn't claim the name: ${msg}`);
+  }
 }

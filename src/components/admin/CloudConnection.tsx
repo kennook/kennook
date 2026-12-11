@@ -8,6 +8,7 @@
  * opted in via env, so this card is honest about that state too.
  */
 
+import { useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import type { CloudStatus } from '@/server/cloud/agent';
 
@@ -77,6 +78,7 @@ export function CloudConnection() {
       ) : s.enrolled ? (
         <div className="flex flex-col gap-4">
           <Entitlements s={s} />
+          <VanityName s={s} />
           <Certificate
             s={s}
             onRequest={() => requestCert.mutate()}
@@ -147,6 +149,80 @@ function Feature({ on, label }: { on: boolean; label: string }) {
       : 'text-zinc-500 ring-zinc-700'}`}>
       {label} {on ? 'on' : 'off'}
     </span>
+  );
+}
+
+/** Pick (or change) this instance's friendly hostname — `<name>.kennook.net`. */
+function VanityName({ s }: { s: CloudStatus }) {
+  const utils = trpc.useUtils();
+  const current = s.vanity && s.vanityZone ? s.vanity.slice(0, -(s.vanityZone.length + 1)) : '';
+  const [name, setName] = useState(current);
+  const [editing, setEditing] = useState(!s.vanity);
+  const claim = trpc.cloud.claimVanity.useMutation({
+    onSuccess: () => setEditing(false),
+    onSettled: () => utils.cloud.status.invalidate(),
+  });
+  if (!s.vanityZone) return null; // spine doesn't offer names (yet)
+
+  const clean = name.trim().toLowerCase();
+  const valid = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){2,31}$/.test(clean);
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-zinc-800 pt-4">
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-zinc-200">Your address</span>
+        {s.vanity && !editing && (
+          <button onClick={() => { setName(current); setEditing(true); claim.reset(); }} className="text-xs text-zinc-400 hover:text-zinc-200 transition">
+            Change
+          </button>
+        )}
+      </div>
+      {s.vanity && !editing ? (
+        <div className="text-sm font-mono text-emerald-300 truncate">{s.vanity}</div>
+      ) : (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => { e.preventDefault(); if (valid && !claim.isPending) claim.mutate({ name: clean }); }}
+        >
+          <div className="flex items-center gap-0 rounded-md ring-1 ring-zinc-700 focus-within:ring-emerald-500/60 bg-zinc-950/60 overflow-hidden max-w-md">
+            <input
+              value={name}
+              onChange={(e) => { setName(e.target.value); claim.reset(); }}
+              placeholder="yourname"
+              autoFocus={!!s.vanity}
+              spellCheck={false}
+              autoCapitalize="off"
+              maxLength={32}
+              className="flex-1 min-w-0 bg-transparent px-3 py-1.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 outline-none"
+            />
+            <span className="pr-3 text-sm font-mono text-zinc-500 select-none">.{s.vanityZone}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={!valid || claim.isPending || clean === current}
+              className="text-sm text-emerald-400 hover:text-emerald-300 transition disabled:opacity-40"
+            >
+              {claim.isPending ? 'Claiming…' : s.vanity ? 'Rename' : 'Claim name'}
+            </button>
+            {s.vanity && (
+              <button type="button" onClick={() => setEditing(false)} className="text-sm text-zinc-500 hover:text-zinc-300 transition">
+                Cancel
+              </button>
+            )}
+          </div>
+          {claim.error ? (
+            <div className="text-xs text-amber-400">{claim.error.message}</div>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              {clean && !valid
+                ? '3–32 lowercase letters, numbers or single hyphens, starting with a letter.'
+                : 'A friendly name for this instance. Your certificate is re-issued to include it (about a minute).'}
+            </p>
+          )}
+        </form>
+      )}
+    </div>
   );
 }
 

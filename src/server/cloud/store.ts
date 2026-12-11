@@ -22,6 +22,11 @@ export interface AgentCreds {
   hash: string;   // per-agent cert-plane label → its *.<hash>.<zone> cert domain
   token: string;  // kna_<agentId>.<hex> bearer secret — treat as sensitive
   enrolledAt: number;
+  /** Claimed vanity hostname (`moises.kennook.net`), mirrored from the spine
+   *  on claim + every heartbeat. Absent until one is picked. */
+  vanity?: string | null;
+  /** The spine's vanity zone (`kennook.net`) — the suffix for the name picker. */
+  vanityZone?: string | null;
 }
 
 export interface CloudFeatures {
@@ -83,6 +88,7 @@ export function writeEntitlements(e: Entitlements): void {
 /** Metadata about the currently-installed cert, alongside the PEM files. */
 export interface CertMeta {
   domain: string;           // *.<hash>.<zone>
+  vanity?: string | null;   // 2nd SAN (`moises.kennook.net`), if the cert carries one
   issuedAt: number;         // when we persisted it (epoch ms)
   notAfter: number | null;  // cert's own expiry (epoch ms), null if unparseable
 }

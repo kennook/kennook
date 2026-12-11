@@ -64,18 +64,22 @@ export interface ConnectInfo {
 /** When server.mjs is terminating TLS with the cloud wildcard cert, the only
  *  names that validate are `<dashed-ip>.<hash>.<zone>` — plain IPs and
  *  kennook.local would throw cert warnings, so advertise those instead. */
-function secureBase(): string | null {
+function secureNames(): { base: string; vanity: string | null } | null {
   if (process.env.KENNOOK_LISTEN_SCHEME !== 'https') return null;
-  const domain = readCertMeta()?.domain;
-  return domain ? domain.replace(/^\*\./, '') : null;
+  const meta = readCertMeta();
+  return meta?.domain ? { base: meta.domain.replace(/^\*\./, ''), vanity: meta.vanity ?? null } : null;
 }
 
 export function getConnectInfo(): ConnectInfo {
   const port = activePort || detectPort();
-  const base = secureBase();
-  if (base) {
+  const names = secureNames();
+  if (names) {
     const suffix = port === 443 ? '' : `:${port}`;
-    const networkUrls = getLanIps().map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`);
+    const networkUrls = [
+      // The friendly vanity name (covered by the cert's 2nd SAN) leads.
+      ...(names.vanity ? [`https://${names.vanity}${suffix}`] : []),
+      ...getLanIps().map((ip) => `https://${ip.replace(/\./g, '-')}.${names.base}${suffix}`),
+    ];
     // localhost isn't on the cert either — this machine uses the same secure name.
     return { mdnsUrl: null, localUrl: networkUrls[0] ?? `https://localhost${suffix}`, networkUrls, port };
   }
