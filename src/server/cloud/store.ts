@@ -4,6 +4,7 @@
  * deletable ("forget this instance") and never entangled with app data.
  */
 
+import type { RelayUsage } from './client';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -44,6 +45,8 @@ export interface Entitlements {
    *  tell whether the cache is still warm. */
   fetchedAt: number;
   ttl: number;
+  /** Relay (remote access) usage this month, as of the last heartbeat. */
+  relayUsage?: RelayUsage | null;
 }
 
 function ensureDir(): void {

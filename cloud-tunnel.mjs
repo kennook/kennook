@@ -67,9 +67,16 @@ export function startTunnel({ credsFile, localPort, onUpstream }) {
   let backoff = 1000;
   let retryAt = 0;
   let lastState = '';
+  let lastDetail = null;
+  let lastHost = null;
   const state = (s, extra = '') => {
     if (s !== lastState) console.log(`[relay] ${s}${extra ? ` — ${extra}` : ''}`);
     lastState = s;
+    lastDetail = extra || null;
+  };
+  // Read by the in-process Next app (admin Cloud card → getCloudStatus).
+  globalThis.__kennookTunnel = {
+    status: () => (lastState ? { state: lastState, host: lastHost, detail: lastDetail } : null),
   };
 
   function desired() {
@@ -90,6 +97,7 @@ export function startTunnel({ credsFile, localPort, onUpstream }) {
 
   function connect(d) {
     connecting = true;
+    lastHost = d.host;
     const [host, port] = d.host.split(':'); // `host[:port]` (port only for local testing)
     const sock = tls.connect({ host, port: Number(port ?? 443), servername: host, minVersion: 'TLSv1.2' });
     sock.setNoDelay(true);

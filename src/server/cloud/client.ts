@@ -65,6 +65,13 @@ export interface HeartbeatBody {
   health?: string;
   ipv4?: string[];
 }
+export interface RelayUsage {
+  period: string;            // UTC month, `2026-12`
+  relayBytes: number;
+  quotaBytes: number | null; // null = unlimited
+  entitled: boolean;
+  allowed: boolean;          // entitled AND under quota
+}
 export interface HeartbeatResp {
   entitlements: {
     tier: string;
@@ -76,6 +83,8 @@ export interface HeartbeatResp {
   vanity_zone?: string | null;
   /** Remote-access relay this agent should hold a tunnel to (null = none). */
   relay?: { host: string } | null;
+  /** This month's relay usage for the account (null if the spine couldn't read it). */
+  usage?: RelayUsage | null;
   commands: unknown[];
   server_time: string;
 }

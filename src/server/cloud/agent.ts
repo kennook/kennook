@@ -68,6 +68,8 @@ export interface CloudStatus {
   secureUrls: string[];
   /** True when server.mjs is actually terminating TLS in this process. */
   tlsActive: boolean;
+  /** Remote-access tunnel (cloud-tunnel.mjs, same process), null when not running. */
+  relay: { state: string; host: string | null; detail: string | null } | null;
   lastError: string | null;
 }
 
@@ -112,6 +114,7 @@ export function getCloudStatus(): CloudStatus {
     certError: cs.lastError,
     secureUrls: cs.meta ? secureUrls(cs.meta.domain, cs.meta.vanity ?? null) : [],
     tlsActive: process.env.KENNOOK_TLS_ACTIVE === '1',
+    relay: (globalThis as { __kennookTunnel?: { status(): CloudStatus['relay'] } }).__kennookTunnel?.status() ?? null,
     lastError,
   };
 }
@@ -205,6 +208,7 @@ async function beat(): Promise<void> {
       features: r.entitlements.features,
       fetchedAt: Date.now(),
       ttl: r.entitlements_ttl,
+      relayUsage: r.usage ?? null,
     };
     writeEntitlements(ent);
     // Mirror the spine's view of our vanity name (claimed/renamed elsewhere, or

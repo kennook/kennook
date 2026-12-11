@@ -79,6 +79,7 @@ export function CloudConnection() {
         <div className="flex flex-col gap-4">
           <Entitlements s={s} />
           <VanityName s={s} />
+          <RemoteAccess s={s} />
           <Certificate
             s={s}
             onRequest={() => requestCert.mutate()}
@@ -221,6 +222,60 @@ function VanityName({ s }: { s: CloudStatus }) {
             </p>
           )}
         </form>
+      )}
+    </div>
+  );
+}
+
+const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e11 ? 0 : 1)} GB` : `${Math.round(b / 1e6)} MB`);
+
+/** Remote access through the relay: tunnel state + this month's allowance. */
+function RemoteAccess({ s }: { s: CloudStatus }) {
+  if (!s.vanity) return null;
+  const u = s.entitlements?.relayUsage ?? null;
+  const t = s.relay;
+  const pct = u?.quotaBytes ? Math.min(100, (u.relayBytes / u.quotaBytes) * 100) : 0;
+  const nextMonth = (() => {
+    const d = new Date();
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))
+      .toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+  })();
+  return (
+    <div className="flex flex-col gap-2 border-t border-zinc-800 pt-4">
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-zinc-200">Remote access</span>
+        <span className={`text-xs ${t?.state === 'connected' ? 'text-emerald-400' : 'text-amber-400'}`}>
+          {t?.state === 'connected' ? '● connected' : t ? `● ${t.state}` : '● not running'}
+        </span>
+      </div>
+      {t?.state !== 'connected' && (
+        <p className="text-xs text-zinc-500">
+          {t?.detail ?? (s.tlsActive ? 'Waiting for the cloud to assign a relay…' : 'Start with pnpm start:tls to reach this instance from anywhere.')}
+        </p>
+      )}
+      {u && !u.entitled && (
+        <p className="text-xs text-amber-400">Remote access isn&apos;t included in this account&apos;s plan.</p>
+      )}
+      {u && u.entitled && (
+        <>
+          <div className="flex items-center justify-between text-xs text-zinc-400">
+            <span>This month</span>
+            <span>{u.quotaBytes ? `${gb(u.relayBytes)} of ${gb(u.quotaBytes)}` : `${gb(u.relayBytes)} (unlimited)`}</span>
+          </div>
+          {u.quotaBytes && (
+            <div className="h-1.5 rounded bg-zinc-800 overflow-hidden">
+              <div
+                className={`h-full ${pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
+          {!u.allowed && (
+            <p className="text-xs text-red-300">
+              Monthly limit reached — remote access is paused until {nextMonth}. Home network access is unaffected.
+            </p>
+          )}
+        </>
       )}
     </div>
   );
