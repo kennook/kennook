@@ -15,6 +15,7 @@
  */
 
 import os from 'node:os';
+import { readCertMeta } from './cloud/store';
 
 export const MDNS_HOST = 'kennook.local';
 
@@ -50,17 +51,37 @@ export function getLanIps(): string[] {
 }
 
 export interface ConnectInfo {
-  /** Pretty mDNS URL (resolves with zero config where mDNS works). */
-  mdnsUrl: string;
+  /** Pretty mDNS URL (resolves with zero config where mDNS works). Null when
+   *  serving TLS — the cert doesn't cover kennook.local. */
+  mdnsUrl: string | null;
+  /** URL for this machine itself. */
+  localUrl: string;
   /** LAN IP URLs — the universal fallback. First is the primary. */
   networkUrls: string[];
   port: number;
 }
 
+/** When server.mjs is terminating TLS with the cloud wildcard cert, the only
+ *  names that validate are `<dashed-ip>.<hash>.<zone>` — plain IPs and
+ *  kennook.local would throw cert warnings, so advertise those instead. */
+function secureBase(): string | null {
+  if (process.env.KENNOOK_LISTEN_SCHEME !== 'https') return null;
+  const domain = readCertMeta()?.domain;
+  return domain ? domain.replace(/^\*\./, '') : null;
+}
+
 export function getConnectInfo(): ConnectInfo {
   const port = activePort || detectPort();
+  const base = secureBase();
+  if (base) {
+    const suffix = port === 443 ? '' : `:${port}`;
+    const networkUrls = getLanIps().map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`);
+    // localhost isn't on the cert either — this machine uses the same secure name.
+    return { mdnsUrl: null, localUrl: networkUrls[0] ?? `https://localhost${suffix}`, networkUrls, port };
+  }
   return {
     mdnsUrl: `http://${MDNS_HOST}:${port}`,
+    localUrl: `http://localhost:${port}`,
     networkUrls: getLanIps().map((ip) => `http://${ip}:${port}`),
     port,
   };
@@ -88,7 +109,7 @@ async function printBanner(info: ConnectInfo): Promise<void> {
   L.push('  ╭─────────────────────────────────────────────────────────────');
   L.push('  │  KenNook is running. Open it at:');
   L.push('  │');
-  L.push(`  │    This device     http://localhost:${info.port}`);
+  L.push(`  │    This device     ${info.localUrl}`);
   // The IP is the universally reachable URL — list it first / prominently.
   for (const url of info.networkUrls) {
     L.push(`  │    Other devices   ${url}`);
@@ -99,14 +120,14 @@ async function printBanner(info: ConnectInfo): Promise<void> {
   // The mDNS name is a nicety that only resolves where mDNS is supported
   // (Apple devices, most desktops) and multicast isn't blocked — so it's
   // explicitly secondary, not "any device".
-  L.push(`  │    Friendly name   ${info.mdnsUrl}  (only where mDNS works)`);
+  if (info.mdnsUrl) L.push(`  │    Friendly name   ${info.mdnsUrl}  (only where mDNS works)`);
   L.push('  │');
   L.push('  │  On another device on the same Wi-Fi, use the IP URL above —');
   L.push('  │  or scan this (it encodes the IP, so it works anywhere):');
   L.push('  ╰─────────────────────────────────────────────────────────────');
   console.log(L.join('\n'));
 
-  const primary = info.networkUrls[0] ?? info.mdnsUrl;
+  const primary = info.networkUrls[0] ?? info.mdnsUrl ?? info.localUrl;
   try {
     // qrcode-terminal renders to stdout via a callback.
     const qrcode = (await import('qrcode-terminal')).default;

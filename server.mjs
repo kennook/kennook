@@ -71,6 +71,16 @@ function adaptHttp2(req, res) {
   }
 }
 
+// Tell the in-process Next app how it's actually being served, so the startup
+// banner / connect info advertise the right scheme + port (not Next's :3000).
+if (haveCert()) {
+  process.env.KENNOOK_LISTEN_SCHEME = 'https';
+  process.env.PORT = String(TLS_PORT);
+} else {
+  process.env.KENNOOK_LISTEN_SCHEME = 'http';
+  process.env.PORT = String(HTTP_PORT);
+}
+
 const app = next({ dev: false });
 const handle = app.getRequestHandler();
 await app.prepare();

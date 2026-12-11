@@ -13,7 +13,7 @@ import QRCode from 'react-qr-code';
 import { SIDEBAR_ROW } from '@/components/ui/sidebar-row';
 
 interface ConnectInfo {
-  mdnsUrl: string;
+  mdnsUrl: string | null; // null when serving TLS (cert doesn't cover kennook.local)
   networkUrls: string[];
   port: number;
 }
@@ -103,7 +103,7 @@ export function ConnectModal({ onClose }: { onClose: () => void }) {
             {info.networkUrls.map((url) => (
               <UrlRow key={url} url={url} label="Network" />
             ))}
-            <UrlRow url={info.mdnsUrl} label="Name" hint="(needs mDNS)" />
+            {info.mdnsUrl && <UrlRow url={info.mdnsUrl} label="Name" hint="(needs mDNS)" />}
             {info.networkUrls.length === 0 && (
               <p className="text-xs text-amber-400/90 px-1">
                 No LAN address detected — make sure this machine is on Wi-Fi/Ethernet.
