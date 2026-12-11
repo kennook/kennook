@@ -28,6 +28,7 @@ const OPEN_EXACT = new Set([
   '/favicon.svg', '/favicon.ico', '/kennook.svg', '/icon-192.png', '/icon-512.png',
   '/icon-512-maskable.png', '/manifest.webmanifest', '/robots.txt',
   '/api/auth/options', '/api/auth/users', '/api/auth/select', '/api/auth/logout', '/api/auth/me',
+  '/api/cloud/local', // "is there a direct address?" — the login page asks before sign-in
 ]);
 const CLOSED_EXACT = new Set(['/api/auth/anonymous', '/api/auth/signup']);
 

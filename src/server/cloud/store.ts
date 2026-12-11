@@ -28,6 +28,10 @@ export interface AgentCreds {
   vanity?: string | null;
   /** The spine's vanity zone (`kennook.net`) — the suffix for the name picker. */
   vanityZone?: string | null;
+  /** Stable on-network name (`local.moises.kennook.net`) → LAN IPs; a 3rd SAN. */
+  localHost?: string | null;
+  /** Our public IP per the spine — a relayed browser from the same IP is on our network. */
+  publicIp?: string | null;
   /** Relay host to tunnel to for remote access (server.mjs → cloud-tunnel.mjs). */
   relayHost?: string | null;
 }
@@ -94,6 +98,7 @@ export function writeEntitlements(e: Entitlements): void {
 export interface CertMeta {
   domain: string;           // *.<hash>.<zone>
   vanity?: string | null;   // 2nd SAN (`moises.kennook.net`), if the cert carries one
+  local?: string | null;    // 3rd SAN (`local.moises.kennook.net`), if the cert carries one
   issuedAt: number;         // when we persisted it (epoch ms)
   notAfter: number | null;  // cert's own expiry (epoch ms), null if unparseable
 }

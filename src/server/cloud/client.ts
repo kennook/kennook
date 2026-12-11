@@ -79,8 +79,11 @@ export interface HeartbeatResp {
     features: { remoteAccess: boolean; cloudAI: boolean; metadataSync: boolean };
   };
   entitlements_ttl: number;
-  vanity?: { name: string; hostname: string } | null;
+  /** `local` = the stable on-network name (`local.<name>.<zone>`) → LAN IPs. */
+  vanity?: { name: string; hostname: string; local?: string } | null;
   vanity_zone?: string | null;
+  /** This agent's public IP as the spine sees it (heartbeat source address). */
+  public_ip?: string;
   /** Remote-access relay this agent should hold a tunnel to (null = none). */
   relay?: { host: string } | null;
   /** This month's relay usage for the account (null if the spine couldn't read it). */
@@ -130,7 +133,7 @@ export function pollCert(token: string): Promise<PollCertResp> {
 // Claim (or rename to) `<name>.<vanity zone>`. Errors surface as the thrown
 // `spine /agent/vanity → <status> <code>` message: invalid_name / name_taken /
 // name_reserved.
-export interface ClaimVanityResp { vanity: { name: string; hostname: string } }
+export interface ClaimVanityResp { vanity: { name: string; hostname: string; local?: string } }
 export function claimVanity(token: string, name: string): Promise<ClaimVanityResp> {
   return call<ClaimVanityResp>('/agent/vanity', {
     method: 'POST',

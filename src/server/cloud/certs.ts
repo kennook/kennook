@@ -57,7 +57,7 @@ async function loadForge() {
  * re-parse). SAN is the single wildcard `*.<hash>.<zone>` — DNS-01 authorizes
  * only within the delegated zone, so the SAN must match what the issuer orders.
  */
-async function generateKeyAndCsr(domain: string, vanity: string | null): Promise<{ keyPem: string; csrPem: string }> {
+async function generateKeyAndCsr(domain: string, names: string[]): Promise<{ keyPem: string; csrPem: string }> {
   const { privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -71,8 +71,8 @@ async function generateKeyAndCsr(domain: string, vanity: string | null): Promise
   csr.setAttributes([
     {
       name: 'extensionRequest',
-      // The spine only signs {own wildcard, own claimed vanity} — see the issuer.
-      extensions: [{ name: 'subjectAltName', altNames: [domain, ...(vanity ? [vanity] : [])].map((value) => ({ type: 2, value })) }],
+      // The spine only signs {own wildcard, own vanity, own local.<vanity>} — see the issuer.
+      extensions: [{ name: 'subjectAltName', altNames: [domain, ...names].map((value) => ({ type: 2, value })) }],
     },
   ]);
   csr.sign(priv, forge.md.sha256.create());
@@ -109,6 +109,8 @@ async function run(opts: { force?: boolean }): Promise<CertResult> {
   if (!domain) return skip('no_cert_zone');
 
   const vanity = creds.vanity ?? null;
+  // The local name only once the spine offers it (an older issuer would reject the CSR).
+  const local = vanity ? creds.localHost ?? null : null;
 
   if (!opts.force && lastFailureAt && Date.now() - lastFailureAt < AUTO_RETRY_BACKOFF_MS) {
     return { ok: false, error: lastError ?? 'backoff' };
@@ -117,14 +119,14 @@ async function run(opts: { force?: boolean }): Promise<CertResult> {
   // Already fresh enough — and covering the current vanity name?
   if (!opts.force) {
     const meta = readCertMeta();
-    if (meta?.notAfter && meta.notAfter - Date.now() > RENEW_BEFORE_MS && (meta.vanity ?? null) === vanity) {
+    if (meta?.notAfter && meta.notAfter - Date.now() > RENEW_BEFORE_MS && (meta.vanity ?? null) === vanity && (meta.local ?? null) === local) {
       lastError = null;
       return { ok: true, domain: meta.domain, notAfter: meta.notAfter };
     }
   }
 
   try {
-    const { keyPem, csrPem } = await generateKeyAndCsr(domain, vanity);
+    const { keyPem, csrPem } = await generateKeyAndCsr(domain, [vanity, local].filter((n): n is string => !!n));
     await submitCsr(creds.token, csrPem);
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;
@@ -133,7 +135,7 @@ async function run(opts: { force?: boolean }): Promise<CertResult> {
       const r = await pollCert(creds.token);
       if (r.status === 'issued') {
         const notAfter = certNotAfter(r.certificate);
-        const meta: CertMeta = { domain: r.domain ?? domain, vanity, issuedAt: Date.now(), notAfter };
+        const meta: CertMeta = { domain: r.domain ?? domain, vanity, local, issuedAt: Date.now(), notAfter };
         writeCert(keyPem, r.certificate, meta);
         lastError = null;
         lastFailureAt = 0;

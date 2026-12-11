@@ -59,6 +59,8 @@ export interface CloudStatus {
   vanity: string | null;
   /** Suffix for the name picker (`kennook.net`); null until the spine offers names. */
   vanityZone: string | null;
+  /** Stable on-network name (`local.moises.kennook.net`), once the cert covers it. */
+  localHost: string | null;
   cert: CertStatus | null; // the installed wildcard cert, if any
   certPending: boolean;    // an issuance/renewal is in flight
   certError: string | null;
@@ -83,13 +85,14 @@ function isPublishableIpv4(ip: string): boolean {
   return true;
 }
 
-function secureUrls(certDomain: string, vanity: string | null): string[] {
+function secureUrls(certDomain: string, vanity: string | null, local: string | null): string[] {
   const base = certDomain.replace(/^\*\./, '');
   const port = Number(process.env.KENNOOK_TLS_PORT ?? 443);
   const suffix = port === 443 ? '' : `:${port}`;
   return [
     // The friendly name first — but only once the installed cert covers it.
     ...(vanity ? [`https://${vanity}${suffix}`] : []),
+    ...(local ? [`https://${local}${suffix}`] : []),
     ...localIps()
       .filter(isPublishableIpv4)
       .map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`),
@@ -109,10 +112,11 @@ export function getCloudStatus(): CloudStatus {
     certZone: CLOUD_CERT_ZONE || null,
     vanity: creds?.vanity ?? null,
     vanityZone: creds?.vanityZone ?? null,
+    localHost: cs.meta?.local ?? null,
     cert: cs.meta ? { domain: cs.meta.domain, notAfter: cs.meta.notAfter, issuedAt: cs.meta.issuedAt } : null,
     certPending: cs.pending,
     certError: cs.lastError,
-    secureUrls: cs.meta ? secureUrls(cs.meta.domain, cs.meta.vanity ?? null) : [],
+    secureUrls: cs.meta ? secureUrls(cs.meta.domain, cs.meta.vanity ?? null, cs.meta.local ?? null) : [],
     tlsActive: process.env.KENNOOK_TLS_ACTIVE === '1',
     relay: (globalThis as { __kennookTunnel?: { status(): CloudStatus['relay'] } }).__kennookTunnel?.status() ?? null,
     lastError,
@@ -216,9 +220,12 @@ async function beat(): Promise<void> {
     const vanity = r.vanity?.hostname ?? null;
     const vanityZone = r.vanity_zone ?? null;
     const relayHost = r.relay?.host ?? null;
+    const localHost = r.vanity?.local ?? null;
+    const publicIp = r.public_ip ?? null;
     if ((creds.vanity ?? null) !== vanity || (creds.vanityZone ?? null) !== vanityZone
-      || (creds.relayHost ?? null) !== relayHost) {
-      writeAgentCreds({ ...creds, vanity, vanityZone, relayHost });
+      || (creds.relayHost ?? null) !== relayHost || (creds.localHost ?? null) !== localHost
+      || (creds.publicIp ?? null) !== publicIp) {
+      writeAgentCreds({ ...creds, vanity, vanityZone, relayHost, localHost, publicIp });
     }
     lastError = null;
     // Renewal seam: a cheap freshness check that self-skips unless the cert is
@@ -239,10 +246,23 @@ export function startHeartbeat(): void {
   if (heartbeatTimer) return;
   void beat(); // fire one now
   heartbeatTimer = setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
+  // Beat right away when our LAN IPs change (DHCP renew, Wi-Fi ↔ Ethernet), so
+  // local.<vanity> and the transport names follow within seconds, not minutes.
+  lastIps = localIps().join(',');
+  ipWatchTimer = setInterval(() => {
+    const now = localIps().join(',');
+    if (now !== lastIps) { lastIps = now; void beat(); }
+  }, IP_WATCH_INTERVAL_MS);
+  ipWatchTimer.unref?.();
 }
+
+const IP_WATCH_INTERVAL_MS = 15_000;
+let ipWatchTimer: ReturnType<typeof setInterval> | null = null;
+let lastIps = '';
 
 function stopHeartbeat(): void {
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  if (ipWatchTimer) { clearInterval(ipWatchTimer); ipWatchTimer = null; }
 }
 
 /** Called once on server boot. Resumes the heartbeat if already enrolled; a
@@ -262,7 +282,7 @@ export async function claimVanity(name: string): Promise<{ hostname: string }> {
   if (!creds) throw new Error('Connect this instance to the cloud first.');
   try {
     const r = await claimVanityApi(creds.token, name);
-    writeAgentCreds({ ...creds, vanity: r.vanity.hostname });
+    writeAgentCreds({ ...creds, vanity: r.vanity.hostname, localHost: r.vanity.local ?? null });
     if (CLOUD_CERT_ZONE) void obtainCertificate({ force: true });
     return { hostname: r.vanity.hostname };
   } catch (e) {
