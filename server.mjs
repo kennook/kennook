@@ -114,21 +114,54 @@ function maybeRedirect() {
     .listen(Number(rp), HOST, () => console.log(`KenNook HTTP→HTTPS redirect on ${HOST}:${rp}`));
 }
 
-if (haveCert()) {
+function startTls() {
   const server = createSecureServer(
     { ...loadCert(), allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
     onRequest,
   );
   server.on('sessionError', (e) => console.error('[tls sessionError]', e.message));
   server.on('error', (e) => console.error('[tls server error]', e.message));
-  server.listen(TLS_PORT, HOST, () => console.log(`KenNook serving TLS/HTTP-2 on ${HOST}:${TLS_PORT}`));
+  server.listen(TLS_PORT, HOST, () => {
+    // The Next app runs in this same process; this tells it (admin Cloud card)
+    // that the secure addresses are actually being served right now.
+    process.env.KENNOOK_TLS_ACTIVE = '1';
+    console.log(`KenNook serving TLS/HTTP-2 on ${HOST}:${TLS_PORT}`);
+  });
   watchCert(server);
   maybeRedirect();
+}
+
+if (haveCert()) {
+  startTls();
 } else {
-  // No cert yet → behave like today's plain-HTTP instance (caddy still fronts it,
-  // or the operator connects the cloud, gets a cert, and restarts with TLS).
+  // No cert yet → serve plain HTTP so the instance is usable on the LAN while
+  // the operator connects the cloud. The moment a cert lands on disk we bring
+  // TLS/HTTP-2 up IN-PROCESS — no restart — and keep the HTTP listener running
+  // as a LAN fallback (e.g. for clients whose DNS can't resolve the cert names).
   const server = http.createServer(onRequest);
   server.on('error', (e) => console.error('[http server error]', e.message));
   server.listen(HTTP_PORT, HOST, () =>
     console.log(`KenNook serving HTTP on ${HOST}:${HTTP_PORT} (no cert yet — TLS will activate once one is issued)`));
+
+  let started = false;
+  let timer = null;
+  try {
+    fs.mkdirSync(CERTS_DIR, { recursive: true, mode: 0o700 });
+    const watcher = fs.watch(CERTS_DIR, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (started || !haveCert()) return;
+        try {
+          startTls();
+          started = true;
+          watcher.close(); // startTls() installed its own reload watcher
+        } catch (e) {
+          // e.g. caught the cert mid-write — keep watching; the next write retries.
+          console.error('[tls] could not start after cert arrived:', e.message);
+        }
+      }, 1000);
+    });
+  } catch (e) {
+    console.error('[tls] could not watch for a cert (restart after issuance to enable TLS):', e.message);
+  }
 }

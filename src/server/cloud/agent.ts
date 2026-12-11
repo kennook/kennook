@@ -58,7 +58,32 @@ export interface CloudStatus {
   cert: CertStatus | null; // the installed wildcard cert, if any
   certPending: boolean;    // an issuance/renewal is in flight
   certError: string | null;
+  /** HTTPS addresses this instance answers on — one per LAN IP under the cert's
+   *  wildcard (`https://<dashed-ip>.<hash>.<zone>`). The spine publishes a
+   *  matching A record for each on heartbeat. Empty until a cert exists. */
+  secureUrls: string[];
+  /** True when server.mjs is actually terminating TLS in this process. */
+  tlsActive: boolean;
   lastError: string | null;
+}
+
+/** Mirrors the spine's publishable-IP filter (spine-agent isPublishableIpv4)
+ *  so every listed URL has a published A record. */
+function isPublishableIpv4(ip: string): boolean {
+  const o = ip.split('.').map(Number);
+  if (o.length !== 4 || o.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (o[0] === 0 || o[0] === 127 || o[0] >= 224) return false;
+  if (o[0] === 169 && o[1] === 254) return false;
+  return true;
+}
+
+function secureUrls(certDomain: string): string[] {
+  const base = certDomain.replace(/^\*\./, '');
+  const port = Number(process.env.KENNOOK_TLS_PORT ?? 443);
+  const suffix = port === 443 ? '' : `:${port}`;
+  return localIps()
+    .filter(isPublishableIpv4)
+    .map((ip) => `https://${ip.replace(/\./g, '-')}.${base}${suffix}`);
 }
 
 export function getCloudStatus(): CloudStatus {
@@ -75,6 +100,8 @@ export function getCloudStatus(): CloudStatus {
     cert: cs.meta ? { domain: cs.meta.domain, notAfter: cs.meta.notAfter, issuedAt: cs.meta.issuedAt } : null,
     certPending: cs.pending,
     certError: cs.lastError,
+    secureUrls: cs.meta ? secureUrls(cs.meta.domain) : [],
+    tlsActive: process.env.KENNOOK_TLS_ACTIVE === '1',
     lastError,
   };
 }

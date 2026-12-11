@@ -176,7 +176,30 @@ function Certificate({ s, onRequest, requesting }: {
           : <span className="text-xs text-zinc-500">{busy ? 'issuing…' : 'none yet'}</span>}
       </div>
       {s.cert ? (
-        <div className="text-xs text-zinc-400 font-mono truncate">{s.cert.domain}</div>
+        <>
+          <div className="text-xs text-zinc-400 font-mono truncate">{s.cert.domain}</div>
+          {s.secureUrls.length > 0 && (
+            <div className="flex flex-col gap-1 mt-1">
+              <div className="flex items-center gap-2 text-xs text-zinc-500">
+                <span>Secure addresses</span>
+                <span className={s.tlsActive ? 'text-emerald-400' : 'text-amber-400'}>
+                  {s.tlsActive ? '● serving HTTPS / HTTP-2' : '● not serving TLS — start with pnpm start:tls'}
+                </span>
+              </div>
+              {s.secureUrls.map((u) => (
+                <a
+                  key={u}
+                  href={u}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-mono text-emerald-300 hover:text-emerald-200 truncate"
+                >
+                  {u}
+                </a>
+              ))}
+            </div>
+          )}
+        </>
       ) : (
         <p className="text-xs text-zinc-500">
           No certificate yet{busy ? '' : ' — request one to enable HTTPS / HTTP-2 on this instance’s hostname.'}
