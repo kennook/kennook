@@ -152,6 +152,36 @@ function onRelayedRequest(req, res) {
 let relayedServer = null;
 let relayedPort = null;
 
+/** KENNOOK_H2_DEBUG=1 — log HTTP/2 trouble (frame errors, non-zero stream
+ *  resets, GOAWAYs, and the request/response behind them) to pin down
+ *  browser-side ERR_HTTP2_PROTOCOL_ERRORs. Off by default: noisy. */
+function h2Debug(server, label) {
+  if (process.env.KENNOOK_H2_DEBUG !== '1') return;
+  const t = () => new Date().toISOString().slice(11, 23);
+  server.on('session', (session) => {
+    const peer = `${session.socket?.remoteAddress}:${session.socket?.remotePort}`;
+    session.on('frameError', (type, code, id) => console.error(`[h2 ${label} ${t()}] frameError peer=${peer} type=${type} code=${code} stream=${id}`));
+    session.on('goaway', (code, last) => console.error(`[h2 ${label} ${t()}] GOAWAY from client peer=${peer} code=${code} lastStream=${last}`));
+    session.on('error', (e) => console.error(`[h2 ${label} ${t()}] session error peer=${peer} ${e.code ?? ''} ${e.message}`));
+    session.on('close', () => console.error(`[h2 ${label} ${t()}] session closed peer=${peer}`));
+  });
+  server.on('stream', (stream, headers) => {
+    const req = `${headers[':method']} ${String(headers[':path']).slice(0, 120)}`;
+    let resp = null;
+    const origRespond = stream.respond.bind(stream);
+    stream.respond = (h, o) => { resp = h; return origRespond(h, o); };
+    let sent = 0;
+    const origWrite = stream.write.bind(stream);
+    stream.write = (chunk, ...rest) => { sent += chunk?.length ?? 0; return origWrite(chunk, ...rest); };
+    stream.on('error', (e) => console.error(`[h2 ${label} ${t()}] stream error ${req} ${e.code ?? ''} ${e.message}`));
+    stream.on('close', () => {
+      if (stream.rstCode && stream.rstCode !== 8 /* CANCEL = normal abort */) {
+        console.error(`[h2 ${label} ${t()}] stream reset code=${stream.rstCode} ${req} sent=${sent} resp=${JSON.stringify(resp)}`);
+      }
+    });
+  });
+}
+
 function startRelayed() {
   if (process.env.KENNOOK_CLOUD_ENABLED !== '1') return;
   relayedServer = createSecureServer(
@@ -159,6 +189,7 @@ function startRelayed() {
     onRelayedRequest,
   );
   relayedServer.on('sessionError', () => {});
+  h2Debug(relayedServer, 'relayed');
   relayedServer.on('error', (e) => console.error('[relay listener error]', e.message));
   relayedServer.on('connection', (sock) => {
     const port = sock.remotePort;
@@ -217,6 +248,7 @@ function startTls() {
     onRequest,
   );
   server.on('sessionError', (e) => console.error('[tls sessionError]', e.message));
+  h2Debug(server, 'lan');
   server.on('error', (e) => console.error('[tls server error]', e.message));
   server.listen(TLS_PORT, HOST, () => {
     // The Next app runs in this same process; this tells it (admin Cloud card)
