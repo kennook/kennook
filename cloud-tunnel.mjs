@@ -143,7 +143,8 @@ export function startTunnel({ credsFile, localPort, onUpstream }) {
       const up = net.connect({ host: '127.0.0.1', port });
       up.setNoDelay(true);
       up.once('connect', () => {
-        onUpstream(up.localPort, String(headers['x-kennook-client-ip'] ?? ''));
+        // The relay's dual-stack listener reports IPv4 clients as `::ffff:a.b.c.d`.
+        onUpstream(up.localPort, String(headers['x-kennook-client-ip'] ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, ''));
         st.respond({ ':status': 200 });
         up.pipe(st);
         st.pipe(up);
