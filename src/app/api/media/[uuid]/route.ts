@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { getRawSqlite } from '@/db/client';
 import { parseLibraryCookie } from '@/server/libraries';
 import { parseRootPath, resolveMediaPath } from '@/server/storage';
@@ -44,8 +45,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ uuid: strin
       const start = parseInt(match[1], 10);
       const end = match[2] ? parseInt(match[2], 10) : total - 1;
       const chunkSize = end - start + 1;
-      const stream = fs.createReadStream(absPath, { start, end });
-      return new Response(stream as unknown as ReadableStream, {
+      return new Response(fileStream(absPath, { start, end }, req.signal), {
         status: 206,
         headers: {
           'content-range': `bytes ${start}-${end}/${total}`,
@@ -57,12 +57,29 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ uuid: strin
     }
   }
 
-  const stream = fs.createReadStream(absPath);
-  return new Response(stream as unknown as ReadableStream, {
+  return new Response(fileStream(absPath, {}, req.signal), {
     headers: {
       'content-type': contentType,
       'content-length': String(total),
       'accept-ranges': 'bytes',
     },
   });
+}
+
+/**
+ * A file as a real Web stream that stops when the client goes away. Video
+ * scrubbing opens and cancels range requests many times a second. The old
+ * fs.ReadStream-cast-to-ReadableStream had no backpressure through Next, so
+ * each request buffered megabytes into the HTTP/2 stream; Node counts that
+ * against the connection's memory budget and never refunds it for a cancelled
+ * stream — after a few dozen seeks the server refused every request
+ * (ENHANCE_YOUR_CALM) and dropped the connection (ERR_HTTP2_PROTOCOL_ERROR in
+ * Chrome). Readable.toWeb restores backpressure; the abort listener closes the
+ * file. See also H2_OPTIONS / recycleSessions in server.mjs.
+ */
+function fileStream(absPath: string, opts: { start?: number; end?: number }, signal: AbortSignal): ReadableStream {
+  const node = fs.createReadStream(absPath, opts);
+  if (signal.aborted) node.destroy();
+  else signal.addEventListener('abort', () => node.destroy(), { once: true });
+  return Readable.toWeb(node) as ReadableStream;
 }

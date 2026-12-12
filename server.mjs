@@ -43,6 +43,32 @@ const TLS_PORT = Number(process.env.KENNOOK_TLS_PORT ?? 443);
 const HTTP_PORT = Number(process.env.KENNOOK_PORT ?? 3001);
 const HOST = process.env.KENNOOK_HOST ?? '::';
 
+/**
+ * HTTP/2 server options. Node counts data queued for a stream against the
+ * connection's memory budget and does NOT give it back when the client resets
+ * that stream — and video scrubbing resets range requests many times a second
+ * (so do quick like/tag/bookmark bursts alongside a playing video). With the
+ * 10 MB default the budget ran out after ~150 cancels: Node then refused every
+ * new request (ENHANCE_YOUR_CALM) and killed the connection, which Chrome
+ * reports as ERR_HTTP2_PROTOCOL_ERROR on everything in flight.
+ * Two-part fix: a roomier budget, plus recycleSession() below so the leak can
+ * never accumulate on one long-lived connection.
+ */
+const H2_OPTIONS = { maxSessionMemory: 256 /* MB */ };
+/** Streams per connection before we ask the browser to move to a fresh one. */
+const H2_STREAMS_PER_SESSION = 1000;
+
+/** Graceful GOAWAY (NO_ERROR) after H2_STREAMS_PER_SESSION streams: in-flight
+ *  requests finish, the browser opens a new connection for the next ones. */
+function recycleSessions(server) {
+  server.on('session', (session) => {
+    let n = 0;
+    session.on('stream', () => {
+      if (++n === H2_STREAMS_PER_SESSION && !session.closed && !session.destroyed) session.close();
+    });
+  });
+}
+
 function haveCert() {
   try { return fs.existsSync(KEY_PATH) && fs.existsSync(CHAIN_PATH); } catch { return false; }
 }
@@ -185,10 +211,11 @@ function h2Debug(server, label) {
 function startRelayed() {
   if (process.env.KENNOOK_CLOUD_ENABLED !== '1') return;
   relayedServer = createSecureServer(
-    { ...loadCert(), allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
+    { ...loadCert(), ...H2_OPTIONS, allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
     onRelayedRequest,
   );
   relayedServer.on('sessionError', () => {});
+  recycleSessions(relayedServer);
   h2Debug(relayedServer, 'relayed');
   relayedServer.on('error', (e) => console.error('[relay listener error]', e.message));
   relayedServer.on('connection', (sock) => {
@@ -244,10 +271,11 @@ function maybeRedirect() {
 
 function startTls() {
   const server = createSecureServer(
-    { ...loadCert(), allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
+    { ...loadCert(), ...H2_OPTIONS, allowHTTP1: true, ALPNProtocols: ['h2', 'http/1.1'] },
     onRequest,
   );
   server.on('sessionError', (e) => console.error('[tls sessionError]', e.message));
+  recycleSessions(server);
   h2Debug(server, 'lan');
   server.on('error', (e) => console.error('[tls server error]', e.message));
   server.listen(TLS_PORT, HOST, () => {
