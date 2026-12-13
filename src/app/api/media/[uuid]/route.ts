@@ -15,6 +15,8 @@ const MIME: Record<string, string> = {
   '.ogv': 'video/ogg',
 };
 
+const OPEN_RANGE_MAX = 2 * 1024 * 1024;
+
 export async function GET(req: NextRequest, ctx: { params: Promise<{ uuid: string }> }) {
   const { uuid } = await ctx.params;
   const wsParam = req.nextUrl.searchParams.get('lib') ?? req.nextUrl.searchParams.get('ws');
@@ -43,7 +45,19 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ uuid: strin
     const match = /bytes=(\d+)-(\d*)/.exec(range);
     if (match) {
       const start = parseInt(match[1], 10);
-      const end = match[2] ? parseInt(match[2], 10) : total - 1;
+      if (start >= total) {
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${total}` } });
+      }
+      // Open-ended ranges ("bytes=X-", what <video> sends) get at most
+      // OPEN_RANGE_MAX bytes; the player simply asks for the next piece. A
+      // browser shares ONE HTTP/2 connection (15 MB receive window in Chrome)
+      // across every tab of the origin, and each open video otherwise parks up
+      // to 6 MB of unread data in it — two or three open videos starve the one
+      // being scrubbed, so each seek waits seconds for window. Explicit
+      // "bytes=X-Y" ranges are served as asked.
+      const end = match[2]
+        ? Math.min(parseInt(match[2], 10), total - 1)
+        : Math.min(start + OPEN_RANGE_MAX - 1, total - 1);
       const chunkSize = end - start + 1;
       return new Response(fileStream(absPath, { start, end }, req.signal), {
         status: 206,

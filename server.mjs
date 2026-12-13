@@ -245,11 +245,17 @@ function h2MediaLog(server, label) {
       sent += chunk?.length ?? 0;
       return origWrite(chunk, ...rest);
     };
-    out(`[media ${label} ${t()}] #${id} start peer=${peer} ${range} ${p.slice(11, 47)}`);
+    // connWin = bytes the client still lets us send on the whole connection
+    // (its HTTP/2 connection receive window); near 0 means streams starve.
+    const connWin = () => {
+      const w = stream.session?.state?.remoteWindowSize;
+      return w == null ? 'n/a' : `${(w / 1e6).toFixed(2)}MB`;
+    };
+    out(`[media ${label} ${t()}] #${id} start peer=${peer} ${range} ${p.slice(11, 47)} connWin=${connWin()}`);
     stream.on('close', () => {
       const dur = performance.now() - t0;
       out(`[media ${label} ${t()}] #${id} end hdr=${hdrMs.toFixed(0)}ms first=${firstMs.toFixed(0)}ms `
-        + `sent=${(sent / 1e6).toFixed(2)}MB dur=${dur.toFixed(0)}ms rst=${stream.rstCode ?? 0}`);
+        + `sent=${(sent / 1e6).toFixed(2)}MB dur=${dur.toFixed(0)}ms rst=${stream.rstCode ?? 0} connWin=${connWin()}`);
     });
   });
 }
