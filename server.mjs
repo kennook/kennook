@@ -95,6 +95,18 @@ function adaptHttp2(req, res) {
   if (typeof res._implicitHeader !== 'function') {
     res._implicitHeader = () => { if (!res.headersSent) res.writeHead(res.statusCode || 200); };
   }
+  // When the client resets a stream (RST_STREAM — e.g. a video seek), Node's
+  // h2 compat response often reports writableFinished=true even though we never
+  // called end(). Next treats that as "completed normally", so it never aborts
+  // req.signal or cancels the body stream: the pipe hangs forever and holds the
+  // file open (one leaked fd per seek). Only report finished once end() ran.
+  let ended = false;
+  const end = res.end;
+  res.end = function (...args) { ended = true; return end.apply(this, args); };
+  Object.defineProperty(res, 'writableFinished', {
+    configurable: true,
+    get() { return ended && res.stream.writableFinished; },
+  });
 }
 
 // Tell the in-process Next app how it's actually being served, so the startup
