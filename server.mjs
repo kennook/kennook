@@ -194,6 +194,7 @@ let relayedPort = null;
  *  resets, GOAWAYs, and the request/response behind them) to pin down
  *  browser-side ERR_HTTP2_PROTOCOL_ERRORs. Off by default: noisy. */
 function h2Debug(server, label) {
+  if (process.env.KENNOOK_H2_DEBUG === 'media') return h2MediaLog(server, label);
   if (process.env.KENNOOK_H2_DEBUG !== '1') return;
   const t = () => new Date().toISOString().slice(11, 23);
   server.on('session', (session) => {
@@ -216,6 +217,39 @@ function h2Debug(server, label) {
       if (stream.rstCode && stream.rstCode !== 8 /* CANCEL = normal abort */) {
         console.error(`[h2 ${label} ${t()}] stream reset code=${stream.rstCode} ${req} sent=${sent} resp=${JSON.stringify(resp)}`);
       }
+    });
+  });
+}
+
+/** KENNOOK_H2_DEBUG=media: one line per /api/media stream — when it started,
+ *  ms to response headers / first byte, bytes, duration, how it ended.
+ *  Written to KENNOOK_H2_LOG (a file) if set, else stderr. */
+function h2MediaLog(server, label) {
+  const file = process.env.KENNOOK_H2_LOG;
+  const out = (line) => (file ? fs.appendFile(file, line + '\n', () => {}) : console.error(line));
+  const t = () => new Date().toISOString().slice(11, 23);
+  let seq = 0;
+  server.on('stream', (stream, headers) => {
+    const p = String(headers[':path'] ?? '');
+    if (!p.startsWith('/api/media/')) return;
+    const id = ++seq;
+    const t0 = performance.now();
+    const peer = stream.session?.socket?.remoteAddress ?? '?';
+    const range = headers.range ?? '-';
+    let hdrMs = -1, firstMs = -1, sent = 0;
+    const origRespond = stream.respond.bind(stream);
+    stream.respond = (h, o) => { hdrMs = performance.now() - t0; return origRespond(h, o); };
+    const origWrite = stream.write.bind(stream);
+    stream.write = (chunk, ...rest) => {
+      if (firstMs < 0) firstMs = performance.now() - t0;
+      sent += chunk?.length ?? 0;
+      return origWrite(chunk, ...rest);
+    };
+    out(`[media ${label} ${t()}] #${id} start peer=${peer} ${range} ${p.slice(11, 47)}`);
+    stream.on('close', () => {
+      const dur = performance.now() - t0;
+      out(`[media ${label} ${t()}] #${id} end hdr=${hdrMs.toFixed(0)}ms first=${firstMs.toFixed(0)}ms `
+        + `sent=${(sent / 1e6).toFixed(2)}MB dur=${dur.toFixed(0)}ms rst=${stream.rstCode ?? 0}`);
     });
   });
 }
