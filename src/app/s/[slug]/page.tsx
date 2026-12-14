@@ -19,7 +19,7 @@ export const dynamic = 'force-dynamic';
 // Saved-search payload key → URL-state key (mirrors url-state.ts applyPatchToParams).
 const PARAM_KEY: Record<string, string> = {
   query: 'q', kind: 'kind', orientation: 'orientation', quality: 'quality',
-  cameraMake: 'camera', storage: 'storage', year: 'year', minLikes: 'likes',
+  cameraMake: 'camera', storage: 'storage', year: 'year', minLikes: 'likes', likesBy: 'likesby',
   watched: 'seen', sensitive: 'sensitive', sort: 'sort',
 };
 

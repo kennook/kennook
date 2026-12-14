@@ -122,6 +122,10 @@ const filterShape = z.object({
    *  filter by what's SAID vs what's SEEN. */
   mentioned: z.array(z.string()).optional(),
   minLikes: z.number().int().min(1).max(MAX_LIKES).optional(),
+  /** Whose ratings `minLikes` reads: 'mine' (default) = this user's own
+   *  rating; 'everyone' = the community average over every user who gave it a
+   *  positive rating (same aggregate as the DTO's communityLikeAvg). */
+  likesBy: z.enum(['mine', 'everyone']).optional(),
   /** Drop items THIS user disliked (the mutually-exclusive -1 rating). */
   excludeDisliked: z.boolean().optional(),
   watched: watchedSchema,
@@ -342,7 +346,15 @@ function buildFilterClauses(filters: MediaFilters, ctx: Context): FilterClauses 
     for (const t of filters.mentioned) params.push(t);
   }
 
-  if (filters.minLikes != null) {
+  if (filters.minLikes != null && filters.likesBy === 'everyone') {
+    // Community-scoped: average of everyone's positive ratings. Dislikes (-1)
+    // are personal signals and stay out of the average, matching like_avg.
+    where.push(`(
+      SELECT AVG(ml.count) FROM media_likes ml
+      WHERE ml.media_item_id = m.id AND ml.count > 0
+    ) >= ?`);
+    params.push(filters.minLikes);
+  } else if (filters.minLikes != null) {
     // User-scoped: each user has their own likes. EXISTS subquery instead of
     // JOIN so we don't need to also alter SELECT/GROUP BY in callers.
     where.push(`EXISTS (

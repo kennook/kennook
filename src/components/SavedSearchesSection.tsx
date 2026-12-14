@@ -24,6 +24,7 @@ interface SearchPayload {
   tags?: string[];
   mentioned?: string[];
   minLikes?: number | null;
+  likesBy?: string | null;
   watched?: string | null;
   sensitive?: string | null;
   sort?: string | null;
@@ -34,7 +35,7 @@ interface SearchPayload {
 // their order — `apply` restores them verbatim, so a match is exact.
 const PAYLOAD_FIELDS = [
   'query', 'kind', 'orientation', 'quality', 'cameraMake', 'storage', 'year',
-  'tags', 'mentioned', 'minLikes', 'watched', 'sensitive', 'sort',
+  'tags', 'mentioned', 'minLikes', 'likesBy', 'watched', 'sensitive', 'sort',
 ] as const;
 
 /** Canonical string for a search payload — only meaningful (non-empty) keys, in
@@ -120,13 +121,14 @@ export function SavedSearchesSection() {
     if (url.tags.length) p.tags = url.tags;
     if (url.mentioned.length) p.mentioned = url.mentioned;
     if (url.minLikes != null) p.minLikes = url.minLikes;
+    if (url.minLikes != null && url.likesBy != null) p.likesBy = url.likesBy;
     if (url.watched != null) p.watched = url.watched;
     if (url.sensitive != null) p.sensitive = url.sensitive;
     if (url.sort != null) p.sort = url.sort;
     return p;
   }, [
     url.query, url.kind, url.orientation, url.quality, url.cameraMake, url.storage,
-    url.year, url.tags, url.mentioned, url.minLikes, url.watched, url.sensitive, url.sort,
+    url.year, url.tags, url.mentioned, url.minLikes, url.likesBy, url.watched, url.sensitive, url.sort,
   ]);
 
   const hasSaveableState = Object.keys(payload).length > 0;
@@ -145,7 +147,7 @@ export function SavedSearchesSection() {
   const apply = (search: Record<string, unknown>) => {
     url.set({
       query: '', kind: null, orientation: null, quality: null, cameraMake: null,
-      storage: null, year: null, tags: [], mentioned: [], minLikes: null,
+      storage: null, year: null, tags: [], mentioned: [], minLikes: null, likesBy: null,
       watched: null, sensitive: null, sort: null,
       similar: null, playlist: null, person: null,
       ...(search as Partial<PageState>),

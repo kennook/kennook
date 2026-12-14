@@ -7,6 +7,8 @@
  *   icon-512.png            — standard 512²   (purpose: any)
  *   icon-512-maskable.png   — 512² with the mark padded into the maskable safe
  *                             zone on a full-bleed #1A1815 ground (purpose: maskable)
+ *   apple-touch-icon.png    — 180², OPAQUE full-bleed (iOS home screen rounds the
+ *                             corners itself and paints transparency black)
  *
  * Installed-PWA status is what grants Chrome autoplay-with-sound that survives a
  * reload (our auto-update), so these exist to make KenNook installable.
@@ -36,7 +38,17 @@ async function main() {
     .png()
     .toFile(out('icon-512-maskable.png'));
 
-  console.log('✓ PWA icons written to public/: icon-192.png, icon-512.png, icon-512-maskable.png');
+  // iOS home-screen icon: 180² opaque, mark at ~85% so the OS corner rounding
+  // doesn't clip the favicon's own rounded ground.
+  const appleInner = await (await render(154)).png().toBuffer();
+  await sharp({ create: { width: 180, height: 180, channels: 3, background: BG } })
+    .composite([{ input: appleInner, gravity: 'center' }])
+    .flatten({ background: BG })
+    .removeAlpha()
+    .png()
+    .toFile(out('apple-touch-icon.png'));
+
+  console.log('✓ PWA icons written to public/: icon-192.png, icon-512.png, icon-512-maskable.png, apple-touch-icon.png');
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

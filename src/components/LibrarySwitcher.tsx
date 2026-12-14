@@ -109,6 +109,7 @@ export function LibrarySwitcher({
       tags: [],
       mentioned: [],
       minLikes: null,
+      likesBy: null,
       watched: null,
       sensitive: null,
       item: null,

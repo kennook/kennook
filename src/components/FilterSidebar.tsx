@@ -64,6 +64,9 @@ interface Props {
 
   minLikes: number | null;
   onMinLikesChange: (v: number | null) => void;
+  /** Whose ratings the slider reads: null = mine, 'everyone' = community average. */
+  likesBy: 'everyone' | null;
+  onLikesByChange: (v: 'everyone' | null) => void;
 
   excludeDisliked: boolean;
   onExcludeDislikedChange: (v: boolean) => void;
@@ -102,6 +105,7 @@ export function FilterSidebar({
   tags, onTagsChange,
   mentioned, onMentionedChange,
   minLikes, onMinLikesChange,
+  likesBy, onLikesByChange,
   excludeDisliked, onExcludeDislikedChange,
   watched, onWatchedChange,
   sensitive, onSensitiveChange,
@@ -231,7 +235,8 @@ export function FilterSidebar({
       </FilterSection>
 
       <FilterSection title="Likes">
-        <LikeSlider value={minLikes} onChange={onMinLikesChange} />
+        <LikesByToggle value={likesBy} onChange={onLikesByChange} />
+        <LikeSlider value={minLikes} onChange={onMinLikesChange} everyone={likesBy === 'everyone'} />
         <FilterCheckRow
           checked={excludeDisliked}
           accent="sky"
@@ -681,12 +686,49 @@ function HeartChip({ count = 1, filled = true, size = 11 }: { count?: number; fi
  * filled track + hearts visualization above. Native range input under the
  * hood so we get free keyboard support (←/→/Home/End) and accessibility.
  */
-function LikeSlider({
+/** Mine / Everyone switch for whose ratings the likes slider reads. */
+function LikesByToggle({
   value,
   onChange,
 }: {
+  value: 'everyone' | null;
+  onChange: (v: 'everyone' | null) => void;
+}) {
+  const opts = [
+    { v: null, label: 'Mine', title: 'Filter by your own ratings' },
+    { v: 'everyone' as const, label: 'Everyone', title: 'Filter by the average rating across all users' },
+  ];
+  return (
+    <div className="px-3 pb-2">
+      <div className="flex rounded ring-1 ring-zinc-800 overflow-hidden text-[11px]">
+        {opts.map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            title={o.title}
+            aria-pressed={value === o.v}
+            onClick={() => onChange(o.v)}
+            className={`flex-1 py-1 transition ${value === o.v
+              ? 'bg-zinc-700 text-zinc-100'
+              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LikeSlider({
+  value,
+  onChange,
+  everyone = false,
+}: {
   value: number | null;
   onChange: (v: number | null) => void;
+  /** Reading the community average — label it "avg" so it's not mistaken for yours. */
+  everyone?: boolean;
 }) {
   const MAX = 5;
   const sliderValue = value ?? 0;
@@ -699,9 +741,9 @@ function LikeSlider({
           {sliderValue === 0 ? (
             <span className="text-zinc-500">Any</span>
           ) : sliderValue === MAX ? (
-            <>Top picks</>
+            <>{everyone ? 'Top picks (avg 5)' : 'Top picks'}</>
           ) : (
-            <>{sliderValue}+ likes</>
+            <>{sliderValue}+ {everyone ? 'avg' : 'likes'}</>
           )}
         </span>
         <div className="flex gap-0.5">

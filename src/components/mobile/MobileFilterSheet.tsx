@@ -27,6 +27,8 @@ export interface MobileFilterValues {
   kind: Kind | null;
   watched: Watched | null;
   minLikes: number | null;
+  /** Whose ratings minLikes reads: null = mine, 'everyone' = community average. */
+  likesBy: 'everyone' | null;
   quality: Quality | null;
   orientation: Orientation | null;
   tags: string[];
@@ -79,7 +81,8 @@ const LIKES_OPTIONS: LikesOption[] = [
 export function MobileFilterSheet({
   facets, relevanceMode, values, activeCount, set, onClose,
 }: Props) {
-  const { sort, kind, watched, minLikes, quality, orientation, tags, mentioned } = values;
+  const { sort, kind, watched, minLikes, likesBy, quality, orientation, tags, mentioned } = values;
+  const everyone = likesBy === 'everyone';
 
   const toggleTag = (t: string) =>
     set({ tags: tags.includes(t) ? tags.filter((x) => x !== t) : [...tags, t] });
@@ -89,7 +92,7 @@ export function MobileFilterSheet({
   // "Clear all" leaves sort alone (it's not a filter) and leaves person/query,
   // which are cleared from their own surfaces. One url.set → one history write.
   const clearAll = () =>
-    set({ kind: null, watched: null, minLikes: null, quality: null, orientation: null, tags: [], mentioned: [] });
+    set({ kind: null, watched: null, minLikes: null, likesBy: null, quality: null, orientation: null, tags: [], mentioned: [] });
 
   // Sort's effective selection: an explicit sort wins; else relevance in search,
   // else Newest in browse.
@@ -158,6 +161,12 @@ export function MobileFilterSheet({
 
           {/* Likes */}
           <Group title="Likes">
+            <div className="px-4 pb-1">
+              <div className="flex rounded-lg ring-1 ring-zinc-800 overflow-hidden">
+                <Seg active={!everyone} onClick={() => set({ likesBy: null })} label="Mine" />
+                <Seg active={everyone} onClick={() => set({ likesBy: 'everyone' })} label="Everyone" />
+              </div>
+            </div>
             {LIKES_OPTIONS.map((opt) => (
               <Row
                 key={opt.label}
@@ -171,7 +180,7 @@ export function MobileFilterSheet({
                   </span>
                 }
               >
-                {opt.label}
+                {everyone && opt.value != null && opt.value < 5 ? `${opt.value}+ avg` : opt.label}
               </Row>
             ))}
           </Group>

@@ -26,8 +26,14 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** Convention: anything ≤ 768px CSS px is the mobile tree. Matches Tailwind's
- *  `md` breakpoint so any leftover utility classes line up. */
+/** Convention: anything ≤ 768px CSS px is the mobile tree (Tailwind's `md`
+ *  breakpoint) — PLUS a phone held sideways. A landscape iPhone is 844–932px
+ *  wide, so width alone flipped it to the desktop tree on rotation, unmounting
+ *  the mobile app mid-video. A touch-only device with a short viewport (phones
+ *  in landscape top out around 440px tall; tablets are 744+) stays mobile. */
+export const MOBILE_QUERY =
+  '(max-width: 768px), (hover: none) and (pointer: coarse) and (max-height: 500px)';
+
 export function useIsMobile(): boolean {
-  return useMediaQuery('(max-width: 768px)');
+  return useMediaQuery(MOBILE_QUERY);
 }

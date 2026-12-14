@@ -48,6 +48,9 @@ export interface PageState {
   /** "Mentioned" tags from transcripts (source='transcript') — what's SAID. */
   mentioned: string[];
   minLikes: number | null;
+  /** Whose ratings `minLikes` reads: null → mine; 'everyone' → the community
+   *  average across every user who rated it. */
+  likesBy: 'everyone' | null;
   /** Hide items THIS user disliked (the mutually-exclusive -1 rating). */
   excludeDisliked: boolean;
   watched: Watched | null;
@@ -84,7 +87,7 @@ export interface PageState {
 // Keys we manage in the URL. Anything not in this list is left alone, so other
 // libraries (analytics, etc.) can drop their own params without us clobbering.
 // `ws` is the pre-rename library key — we still read it but always write `lib`.
-const ALL_KEYS = ['q', 'similar', 'playlist', 'source', 'cat', 'person', 'kind', 'orientation', 'quality', 'camera', 'storage', 'year', 'tags', 'mentioned', 'likes', 'xdis', 'seen', 'sensitive', 'sort', 'shuffle', 'sa', 'lib', 'ws', 'page', 'item', 'view', 't'] as const;
+const ALL_KEYS = ['q', 'similar', 'playlist', 'source', 'cat', 'person', 'kind', 'orientation', 'quality', 'camera', 'storage', 'year', 'tags', 'mentioned', 'likes', 'likesby', 'xdis', 'seen', 'sensitive', 'sort', 'shuffle', 'sa', 'lib', 'ws', 'page', 'item', 'view', 't'] as const;
 type UrlKey = typeof ALL_KEYS[number];
 
 // Keys that DON'T reset `page` when they change — these don't alter
@@ -124,6 +127,7 @@ function parseState(params: URLSearchParams): PageState {
     tags: tagsRaw ? tagsRaw.split(',').filter(Boolean) : [],
     mentioned: mentionedRaw ? mentionedRaw.split(',').filter(Boolean) : [],
     minLikes: likesRaw ? Math.max(1, Math.min(5, parseInt(likesRaw, 10))) : null,
+    likesBy: params.get('likesby') === 'everyone' ? 'everyone' : null,
     excludeDisliked: params.get('xdis') === '1',
     watched: seenRaw === 'watched' || seenRaw === 'unwatched' ? seenRaw : null,
     sensitive: (() => {
@@ -189,6 +193,7 @@ function applyPatchToParams(
   if ('tags' in patch) writeKey(out, 'tags', patch.tags);
   if ('mentioned' in patch) writeKey(out, 'mentioned', patch.mentioned);
   if ('minLikes' in patch) writeKey(out, 'likes', patch.minLikes);
+  if ('likesBy' in patch) writeKey(out, 'likesby', patch.likesBy);
   if ('excludeDisliked' in patch) writeKey(out, 'xdis', patch.excludeDisliked ? '1' : null);
   if ('watched' in patch) writeKey(out, 'seen', patch.watched);
   if ('sensitive' in patch) writeKey(out, 'sensitive', patch.sensitive);

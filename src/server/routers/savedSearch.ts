@@ -47,6 +47,7 @@ const savedSearchPayload = z.object({
   tags: z.array(z.string()).optional(),
   mentioned: z.array(z.string()).optional(),
   minLikes: z.number().nullable().optional(),
+  likesBy: z.string().nullable().optional(),
   watched: z.string().nullable().optional(),
   sensitive: z.string().nullable().optional(),
   sort: z.string().nullable().optional(),

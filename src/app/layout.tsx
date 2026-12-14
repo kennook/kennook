@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: 'Your personal media library, smarter.',
   icons: {
     icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
-    apple: [{ url: '/icon-192.png' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180' }],
   },
   // Installed-PWA hints. The manifest (app/manifest.ts) is what makes it
   // installable — an installed PWA gets Chrome autoplay-with-sound that survives

@@ -11,8 +11,11 @@ import type { MediaItemDto } from '@/components/MediaGrid';
 import { LibrarySwitcher } from '@/components/LibrarySwitcher';
 import { MobileViewer } from './MobileViewer';
 import { MobileFilterSheet } from './MobileFilterSheet';
+import { MobileAccountButton } from './MobileAccountSheet';
+import { InstallHint } from './InstallHint';
 
 const PAGE_SIZE = 60;
+const MAX_RATING = 5;
 
 // Slideshow dwell bounds (shared `slideshowPhotoMs` preference, same range as
 // the desktop `,`/`.` controls). Mobile steps in whole seconds so the readout
@@ -104,6 +107,7 @@ export function MobileApp() {
     tags: url.tags.length ? url.tags : undefined,
     mentioned: url.mentioned.length ? url.mentioned : undefined,
     minLikes: url.minLikes ?? undefined,
+    likesBy: url.likesBy ?? undefined,
     watched: url.watched ?? undefined,
     person: url.person ?? undefined,
     sort: url.sort ?? undefined,
@@ -414,7 +418,7 @@ export function MobileApp() {
       <header className="sticky top-0 z-20 bg-zinc-950/95 backdrop-blur
                          border-b border-zinc-900
                          pt-[max(env(safe-area-inset-top),0.5rem)]
-                         px-3 pb-2">
+                         pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)] pb-2">
         <div className="flex items-center gap-2">
           {showBackButton && (
             <button
@@ -471,6 +475,8 @@ export function MobileApp() {
             )
           )}
 
+          {tab !== 'library' && !inPlaylist && <div className="flex-1" />}
+
           {inPlaylist && playlistQ.data && (
             <div className="flex-1 min-w-0">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500">
@@ -484,7 +490,10 @@ export function MobileApp() {
 
           {/* Hidden while search is expanded so the field gets the whole row. */}
           {!(tab === 'library' && !inPlaylist && searchExpanded) && (
-            <LibrarySwitcher hideWhenSingle compact />
+            <>
+              <LibrarySwitcher hideWhenSingle compact />
+              <MobileAccountButton />
+            </>
           )}
         </div>
       </header>
@@ -505,6 +514,7 @@ export function MobileApp() {
           />
         ) : (
           <>
+            <InstallHint />
             {url.person && personHeader.data && (
               <PersonStrip
                 cover={personHeader.data.person.coverThumbnailUrl}
@@ -517,6 +527,7 @@ export function MobileApp() {
               items={items}
               loading={active.isLoading}
               onTap={(it) => setSelectedUuid(it.uuid)}
+              onSetLikes={handleSetLikes}
             />
             {/* Tail sentinel + footer status. Always rendered so the
                 observer is in the DOM as soon as items load. */}
@@ -591,6 +602,7 @@ export function MobileApp() {
             kind: url.kind,
             watched: url.watched,
             minLikes: url.minLikes,
+            likesBy: url.likesBy,
             quality: url.quality,
             orientation: url.orientation,
             tags: url.tags,
@@ -616,52 +628,99 @@ function Grid({
   items,
   loading,
   onTap,
+  onSetLikes,
 }: {
   items: MediaItemDto[];
   loading: boolean;
   onTap: (item: MediaItemDto) => void;
+  onSetLikes: (item: MediaItemDto, count: number) => Promise<void>;
 }) {
+  // Optimistic ratings keyed by library:uuid — the tile shows the tapped value
+  // immediately; the entry drops once the refetched item agrees (or on error).
+  const [pending, setPending] = useState<Record<string, number>>({});
+  useEffect(() => {
+    setPending((p) => {
+      let changed = false;
+      const next = { ...p };
+      for (const it of items) {
+        const k = `${it.librarySlug}:${it.uuid}`;
+        if (k in next && next[k] === it.likeCount) { delete next[k]; changed = true; }
+      }
+      return changed ? next : p;
+    });
+  }, [items]);
+
   if (loading && items.length === 0) {
     return <div className="px-4 py-8 text-zinc-500 text-sm">Loading…</div>;
   }
   if (items.length === 0) {
     return <div className="px-4 py-8 text-zinc-500 text-sm">No items.</div>;
   }
+
+  // Same cycle as the viewer's heart: 1 → 2 → … → 5 → cleared. A dislike (-1)
+  // counts as unrated, so the first tap makes it a 1.
+  const tapLike = (item: MediaItemDto) => {
+    const k = `${item.librarySlug}:${item.uuid}`;
+    const base = Math.max(0, pending[k] ?? item.likeCount);
+    const next = base >= MAX_RATING ? 0 : base + 1;
+    setPending((p) => ({ ...p, [k]: next }));
+    onSetLikes(item, next).catch(() => {
+      setPending((p) => { const n = { ...p }; delete n[k]; return n; });
+    });
+  };
+
   return (
-    <div className="grid grid-cols-2 gap-1 p-1">
-      {items.map((item) => (
-        <button
-          key={`${item.librarySlug}:${item.uuid}`}
-          onClick={() => onTap(item)}
-          className="relative aspect-square overflow-hidden bg-zinc-900
-                     active:opacity-80 transition-opacity"
-        >
-          <img
-            src={item.thumbnailUrl}
-            alt={item.filename}
-            loading="lazy"
-            draggable={false}
-            className="absolute inset-0 w-full h-full object-cover"
-            style={item.rotation ? { transform: `rotate(${item.rotation}deg)` } : undefined}
-          />
-          {item.kind === 'video' && (
-            <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded
-                            bg-black/60 text-[10px] text-zinc-100 backdrop-blur">
-              VIDEO
-            </div>
-          )}
-          {item.likeCount > 0 && (
-            <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded
-                            bg-black/60 backdrop-blur
-                            flex items-center gap-0.5 text-[10px] text-rose-400">
-              <svg width="10" height="10" viewBox="0 0 16 16" fill="#f43f5e">
-                <path d="M8 14s-5-3.5-5-7a3 3 0 0 1 5-2 3 3 0 0 1 5 2c0 3.5-5 7-5 7z" />
-              </svg>
-              {item.likeCount}
-            </div>
-          )}
-        </button>
-      ))}
+    <div className="grid grid-cols-2 landscape:grid-cols-4 gap-1 p-1
+                    pl-[max(env(safe-area-inset-left),0.25rem)] pr-[max(env(safe-area-inset-right),0.25rem)]">
+      {items.map((item) => {
+        const k = `${item.librarySlug}:${item.uuid}`;
+        const likes = Math.max(0, pending[k] ?? item.likeCount);
+        return (
+          <div key={k} className="relative aspect-square overflow-hidden bg-zinc-900">
+            <button
+              onClick={() => onTap(item)}
+              aria-label={item.filename}
+              className="absolute inset-0 active:opacity-80 transition-opacity"
+            >
+              <img
+                src={item.thumbnailUrl}
+                alt={item.filename}
+                loading="lazy"
+                draggable={false}
+                className="absolute inset-0 w-full h-full object-cover"
+                style={item.rotation ? { transform: `rotate(${item.rotation}deg)` } : undefined}
+              />
+              {/* Ghost play glyph marks videos without eating a corner. */}
+              {item.kind === 'video' && (
+                <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden
+                       className="opacity-50 drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)]">
+                    <circle cx="20" cy="20" r="18" fill="rgba(0,0,0,0.25)" stroke="white" strokeWidth="1.5" />
+                    <path d="M16 13v14l11-7z" fill="white" />
+                  </svg>
+                </span>
+              )}
+            </button>
+            {/* Tap-to-rate. A sibling of the tile button (not nested) so the tap
+                rates instead of opening the item. 44px hit area; small visual. */}
+            <button
+              onClick={() => tapLike(item)}
+              aria-label={likes > 0 ? `Rated ${likes} — tap to change` : 'Like'}
+              className="absolute bottom-0 left-0 w-11 h-11 flex items-end justify-start p-1.5"
+            >
+              <span className={`flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] tabular-nums
+                                backdrop-blur ${likes > 0 ? 'bg-black/60 text-rose-400' : 'bg-black/35 text-zinc-200'}`}>
+                <svg width="12" height="12" viewBox="0 0 16 16"
+                     fill={likes > 0 ? '#f43f5e' : 'none'}
+                     stroke={likes > 0 ? '#f43f5e' : 'currentColor'} strokeWidth="1.6" strokeLinejoin="round">
+                  <path d="M8 14s-5-3.5-5-7a3 3 0 0 1 5-2 3 3 0 0 1 5 2c0 3.5-5 7-5 7z" />
+                </svg>
+                {likes > 0 && likes}
+              </span>
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

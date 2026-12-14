@@ -513,6 +513,7 @@ function HomeContent() {
     tags: url.tags.length > 0 ? url.tags : undefined,
     mentioned: url.mentioned.length > 0 ? url.mentioned : undefined,
     minLikes: url.minLikes ?? undefined,
+    likesBy: url.likesBy ?? undefined,
     excludeDisliked: url.excludeDisliked || undefined,
     watched: url.watched ?? undefined,
     person: url.person ?? undefined,
@@ -608,8 +609,9 @@ function HomeContent() {
     if (url.minLikes != null) {
       out.push({
         key: 'likes',
-        label: url.minLikes >= 5 ? 'Top picks' : `${url.minLikes}+ likes`,
-        onRemove: () => url.set({ minLikes: null }),
+        label: (url.minLikes >= 5 ? 'Top picks' : `${url.minLikes}+ likes`)
+          + (url.likesBy === 'everyone' ? ' (everyone)' : ''),
+        onRemove: () => url.set({ minLikes: null, likesBy: null }),
       });
     }
     if (url.excludeDisliked) {
@@ -664,6 +666,7 @@ function HomeContent() {
       tags: [],
       mentioned: [],
       minLikes: null,
+      likesBy: null,
       excludeDisliked: false,
       watched: null,
       person: null,
@@ -1269,6 +1272,8 @@ function HomeContent() {
               onMentionedChange={(v) => url.set({ mentioned: v })}
               minLikes={url.minLikes}
               onMinLikesChange={(v) => url.set({ minLikes: v })}
+              likesBy={url.likesBy}
+              onLikesByChange={(v) => url.set({ likesBy: v })}
               excludeDisliked={url.excludeDisliked}
               onExcludeDislikedChange={(v) => url.set({ excludeDisliked: v })}
               watched={url.watched}
