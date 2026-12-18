@@ -68,6 +68,10 @@ export function SavedSearchesSection() {
   const [editSlug, setEditSlug] = useState('');
   // Which row's link was just copied (for the transient ✓ affordance).
   const [copied, setCopied] = useState<string | null>(null);
+  // The saved search most recently applied from this list. When the live
+  // filters drift away from it, that row is flagged as "modified" so it's
+  // obvious an update would actually change something.
+  const [lastApplied, setLastApplied] = useState<string | null>(null);
 
   const list = trpc.savedSearch.list.useQuery({ librarySlug: url.library ?? undefined });
 
@@ -144,7 +148,8 @@ export function SavedSearchesSection() {
 
   // Restore: reset ALL saveable keys (so filters not in the saved search are
   // cleared), then overlay the saved ones, and drop view-mode context.
-  const apply = (search: Record<string, unknown>) => {
+  const apply = (uuid: string, search: Record<string, unknown>) => {
+    setLastApplied(uuid);
     url.set({
       query: '', kind: null, orientation: null, quality: null, cameraMake: null,
       storage: null, year: null, tags: [], mentioned: [], minLikes: null, likesBy: null,
@@ -233,6 +238,8 @@ export function SavedSearchesSection() {
       <div className="flex flex-col">
         {list.data?.map((s) => {
           const active = activeKey != null && canonicalSearch(s.search) === activeKey;
+          // Applied from here, then the filters were changed.
+          const modified = !active && lastApplied === s.uuid && hasSaveableState;
 
           // Inline editor — rename + change the vanity slug.
           if (editing === s.uuid) {
@@ -282,12 +289,14 @@ export function SavedSearchesSection() {
                             : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'}`}
             >
               <button
-                onClick={() => apply(s.search)}
+                onClick={() => apply(s.uuid, s.search)}
                 className="flex-1 min-w-0 text-left flex items-center gap-2.5"
                 title={s.slug ? `/s/${s.slug}` : undefined}
               >
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${active ? 'bg-emerald-400' : 'bg-zinc-700'}`} />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  active ? 'bg-emerald-400' : modified ? 'bg-amber-400' : 'bg-zinc-700'}`} />
                 <span className="truncate">{s.name}</span>
+                {modified && <span className="shrink-0 text-[10px] text-amber-400/80">modified</span>}
               </button>
               {s.slug && (
                 <button
@@ -304,11 +313,16 @@ export function SavedSearchesSection() {
               {hasSaveableState && (
                 <button
                   onClick={() => update.mutate({ uuid: s.uuid, search: payload })}
-                  disabled={update.isPending}
-                  title="Update with the current search"
-                  aria-label="Update with the current search"
-                  className="opacity-0 group-hover:opacity-100 text-zinc-600 hover:text-emerald-300
-                             shrink-0 transition disabled:opacity-40"
+                  // Nothing to update when the saved search already matches.
+                  disabled={active || update.isPending}
+                  title={active ? 'Already matches the current search' : 'Update with the current search'}
+                  aria-label={active ? 'Already matches the current search' : 'Update with the current search'}
+                  className={`shrink-0 transition disabled:cursor-default ${
+                    modified
+                      ? 'opacity-100 text-amber-400 hover:text-emerald-300'
+                      : active
+                        ? 'opacity-0 group-hover:opacity-30 text-zinc-600'
+                        : 'opacity-0 group-hover:opacity-100 text-zinc-600 hover:text-emerald-300'}`}
                 >
                   <UpdateIcon />
                 </button>
