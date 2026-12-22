@@ -13,6 +13,7 @@ import { MobileViewer } from './MobileViewer';
 import { MobileFilterSheet } from './MobileFilterSheet';
 import { MobileAccountButton } from './MobileAccountSheet';
 import { InstallHint } from './InstallHint';
+import { markMobileSurface } from '@/lib/surface';
 
 const PAGE_SIZE = 60;
 const MAX_RATING = 5;
@@ -54,6 +55,8 @@ function stepPhotoIndex(items: MediaItemDto[], from: number, dir: 1 | -1): numbe
  * the same `usePageState` hook, so deep links work cross-device.
  */
 export function MobileApp() {
+  // Flag this tab as running mobile code, so mobile-only releases reload it.
+  markMobileSurface();
   const url = usePageState();
   const [tab, setTab] = useState<Tab>(url.playlist ? 'playlists' : 'library');
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);

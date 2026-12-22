@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useSyncEvent } from '@/lib/sync';
 import { useScreensaverActive } from '@/lib/screensaver-active';
-import { KENNOOK_VERSION, KENNOOK_BUILD_ID } from '@/lib/version';
+import { KENNOOK_VERSION, KENNOOK_BUILD_ID, KENNOOK_DESKTOP_FP } from '@/lib/version';
+import { currentSurface } from '@/lib/surface';
 import { classifyBump } from '@/lib/semver';
 
 /**
@@ -19,6 +20,14 @@ import { classifyBump } from '@/lib/semver';
  * server restarts onto a new build, EventSource reconnects, the new version
  * arrives, and the banner appears. Mounted app-wide from the provider tree so
  * it covers the main app, /admin, and mobile.
+ *
+ * Surface-aware: a DESKTOP tab whose desktop fingerprint (a hash of the code a
+ * desktop runs — mobile-only and server-only files excluded; see
+ * next.config.mjs) is unchanged in the new build skips the prompt entirely for
+ * patch/same-semver builds — reloading would hand it the identical code. So
+ * mobile-only iteration reloads phones, not laptops. Minor/major bumps still
+ * prompt everyone. Backstop: if a skipped tab ever fails to load a code chunk
+ * (the old file is gone after a rebuild), it reloads itself.
  */
 
 const DISMISS_KEY = 'kennook.reloadDismissed';
@@ -62,6 +71,19 @@ export function ReloadPrompt() {
       setPrompt(null);
       return;
     }
+    const bump = classifyBump(KENNOOK_VERSION, e.version);
+    const severity = bump === 'major' || bump === 'minor' ? 'required' : 'recommended';
+    // Desktop tab, desktop code unchanged → nothing for it in this build.
+    if (
+      severity === 'recommended' &&
+      currentSurface() === 'desktop' &&
+      e.desktopFp != null &&
+      e.desktopFp !== 'dev' &&
+      e.desktopFp === KENNOOK_DESKTOP_FP
+    ) {
+      setPrompt(null);
+      return;
+    }
     // Screensaver is up → the user isn't looking at or using the app, so update
     // silently: reload now instead of surfacing a banner. The persisted (per-
     // user) screensaver state re-opens it on load, so the swap is invisible.
@@ -70,8 +92,6 @@ export function ReloadPrompt() {
       jitteredReload();
       return;
     }
-    const bump = classifyBump(KENNOOK_VERSION, e.version);
-    const severity = bump === 'major' || bump === 'minor' ? 'required' : 'recommended';
     // A dismissed "recommended" prompt for this exact build stays hidden; a
     // later, different build re-shows it (different key).
     if (severity === 'recommended' && isDismissed(e.version, e.buildId)) {
@@ -80,6 +100,36 @@ export function ReloadPrompt() {
     }
     setPrompt({ severity, version: e.version, buildId: e.buildId });
   });
+
+  // Backstop for skipped reloads: a rebuild deletes the old build's chunk
+  // files, so if this tab later lazy-loads one that changed, the request 404s
+  // (webpack ChunkLoadError). Reload onto the current build instead of showing
+  // a broken screen. Rate-limited so a genuinely missing file can't loop.
+  useEffect(() => {
+    const isChunkError = (err: unknown): boolean => {
+      const e = err as { name?: string; message?: string } | null;
+      return !!e && (e.name === 'ChunkLoadError' ||
+        /Loading (CSS )?chunk [\w-]+ failed/i.test(e.message ?? ''));
+    };
+    const recover = (err: unknown) => {
+      if (!isChunkError(err)) return;
+      const KEY = 'kennook.chunkReloadAt';
+      try {
+        const last = Number(sessionStorage.getItem(KEY) ?? 0);
+        if (Date.now() - last < 30_000) return;
+        sessionStorage.setItem(KEY, String(Date.now()));
+      } catch { /* storage blocked — still reload once */ }
+      window.location.reload();
+    };
+    const onError = (ev: ErrorEvent) => recover(ev.error);
+    const onRejection = (ev: PromiseRejectionEvent) => recover(ev.reason);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
 
   // Also cover the reverse order: a banner was already showing (update detected
   // earlier) and THEN the screensaver comes up. Reload silently at that point.

@@ -17,3 +17,8 @@ export const KENNOOK_VERSION = process.env.NEXT_PUBLIC_KENNOOK_VERSION ?? '0.0.0
 /** Opaque per-build id (short git sha, or a build timestamp fallback). Changes
  *  on every build even when the semver doesn't — used to detect rebuilds. */
 export const KENNOOK_BUILD_ID = process.env.NEXT_PUBLIC_KENNOOK_BUILD_ID ?? 'dev';
+
+/** Fingerprint of the code a DESKTOP tab runs (see next.config.mjs). Unchanged
+ *  across a build → a desktop tab is already running exactly what a reload
+ *  would give it, so the reload prompt can stay quiet. */
+export const KENNOOK_DESKTOP_FP = process.env.NEXT_PUBLIC_KENNOOK_DESKTOP_FP ?? 'dev';

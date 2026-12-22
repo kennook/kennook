@@ -82,7 +82,7 @@ export type SyncEvent =
    *  when the prod process restarts onto a new build the client sees the new
    *  version and can prompt a reload. `buildId` changes on every build even
    *  when the semver is unchanged (rebuild/hotfix). */
-  | { type: 'server-version'; version: string; buildId: string };
+  | { type: 'server-version'; version: string; buildId: string; desktopFp?: string };
 
 interface Envelope {
   sessionId: string;

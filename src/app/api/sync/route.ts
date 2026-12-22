@@ -4,7 +4,7 @@ import {
   assignScreensaverIndex,
   type Subscriber,
 } from '@/server/sync-broker';
-import { KENNOOK_VERSION, KENNOOK_BUILD_ID } from '@/lib/version';
+import { KENNOOK_VERSION, KENNOOK_BUILD_ID, KENNOOK_DESKTOP_FP } from '@/lib/version';
 import { getSession } from '@/server/auth';
 
 // Long-lived streaming response — needs the Node runtime (Edge has aggressive
@@ -73,7 +73,10 @@ export async function GET(req: NextRequest) {
       // reload prompt fires.
       send(`data: ${JSON.stringify({
         sessionId: 'server-snapshot',
-        event: { type: 'server-version', version: KENNOOK_VERSION, buildId: KENNOOK_BUILD_ID },
+        event: {
+          type: 'server-version', version: KENNOOK_VERSION, buildId: KENNOOK_BUILD_ID,
+          desktopFp: KENNOOK_DESKTOP_FP,
+        },
       })}\n\n`);
 
       // Heartbeat at 25s — under typical reverse-proxy idle timeouts

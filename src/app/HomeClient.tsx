@@ -20,7 +20,6 @@ import { FilterStatusBar, type ActiveFilter } from '@/components/FilterStatusBar
 import { Screensaver, preloadScreensaverInBackground } from '@/components/Screensaver';
 import { HotCornerIndicator } from '@/components/HotCornerIndicator';
 import { useShortcutOverridesSync } from '@/lib/shortcut-overrides-client';
-import { MobileApp } from '@/components/mobile/MobileApp';
 import { WindowFocusPulse } from '@/components/WindowFocusPulse';
 import { SidebarRail, type RailSection } from '@/components/sidebar/SidebarRail';
 import { ExternalTree } from '@/components/sidebar/ExternalTree';
@@ -28,6 +27,15 @@ import { ProfilePanel } from '@/components/sidebar/ProfilePanel';
 import { LibrarySwitcher } from '@/components/LibrarySwitcher';
 import { ShortcutHelp } from '@/components/ShortcutHelp';
 import { useIsMobile } from '@/lib/use-media-query';
+import dynamic from 'next/dynamic';
+
+// Mobile UI lives in its own lazily-loaded chunk: desktops never download it,
+// and mobile-only changes don't touch the chunks a desktop tab runs — which is
+// what lets a mobile-only release skip reloading desktops (see ReloadPrompt).
+const MobileApp = dynamic(
+  () => import('@/components/mobile/MobileApp').then((m) => m.MobileApp),
+  { ssr: false, loading: () => <div className="min-h-screen bg-zinc-950" /> },
+);
 import { FilterSidebar } from '@/components/FilterSidebar';
 import { PlaylistsSection } from '@/components/PlaylistsSection';
 import { ExternalSourceView } from '@/components/ExternalSourceView';
