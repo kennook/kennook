@@ -28,9 +28,8 @@ type Tab = 'library' | 'playlists' | 'people';
 /**
  * Index of the next/previous PHOTO from `from` in direction `dir` (+1 forward,
  * -1 back), wrapping around, or -1 if the list has no photos. The mobile
- * slideshow is images-only — videos are skipped, since on mobile a video hands
- * off to the OS fullscreen player, which owns the screen and would break the
- * auto-advance flow.
+ * slideshow is images-only — videos are skipped (auto-advancing through
+ * videos isn't supported on mobile yet).
  */
 function stepPhotoIndex(items: MediaItemDto[], from: number, dir: 1 | -1): number {
   const n = items.length;
@@ -46,8 +45,8 @@ function stepPhotoIndex(items: MediaItemDto[], from: number, dir: 1 | -1): numbe
  * native lazy-loaded thumbnail grid, and a touch filter sheet. Intentionally
  * NOT a port of the desktop page — keyboard shortcuts and selection mode live
  * in the desktop tree because they don't fit a touch interface. The viewer does
- * offer an images-only slideshow (play/pause in its chrome); videos are skipped
- * because on mobile they hand off to the OS fullscreen player. The screensaver
+ * offer an images-only slideshow (play/pause in its chrome); videos are skipped.
+ * Videos play inline in the lite player so the screensaver can cover them. The screensaver
  * mirrors here (via the shared `screensaver` sync event) but can only be
  * *started* from a desktop shortcut/hot-corner.
  *

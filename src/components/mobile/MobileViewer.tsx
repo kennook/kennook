@@ -1,21 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaItemDto } from '@/components/MediaGrid';
-import {
-  clearVideoProgress,
-  getVideoProgress,
-  setVideoProgress,
-} from '@/lib/video-progress';
+import { LiteVideo } from './LiteVideo';
 
 const CHROME_IDLE_MS = 2500;
 const SWIPE_THRESHOLD_PX = 50;
 const SWIPE_MAX_DURATION_MS = 500;
 const SWIPE_DOM_RATIO = 2; // |dx| must be at least 2× |dy| to count as horizontal
 const MAX_LIKES = 5;
-const VIDEO_PROGRESS_SAVE_THROTTLE_MS = 2000;
-const VIDEO_PROGRESS_RESUME_MIN = 2;
-const VIDEO_PROGRESS_RESUME_TAIL = 5;
 
 interface Props {
   item: MediaItemDto | null;
@@ -59,7 +52,9 @@ interface Props {
  *   - tap toggles chrome; swipe left/right navigates between items
  *   - chrome auto-hides after CHROME_IDLE_MS
  *
- * VideoPlayer is reused as-is — its own controls work fine on touch.
+ * Videos play inline in the lite player (LiteVideo) rather than the OS
+ * fullscreen player, so KenNook overlays — the screensaver above all — can
+ * still cover them.
  */
 export function MobileViewer({
   item, onClose, onPrev, onNext, onSetLikes, onRotate, onPlaybackFailure, suspended = false,
@@ -69,6 +64,15 @@ export function MobileViewer({
 }: Props) {
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
+  // A paused video keeps its controls up — no auto-hide while you decide.
+  const videoPausedRef = useRef(false);
+  const onVideoPausedChange = useCallback((p: boolean) => {
+    videoPausedRef.current = p;
+    if (p) {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+      setChromeVisible(true);
+    }
+  }, []);
 
   const touchRef = useRef<{ x: number; y: number; t: number } | null>(null);
   // Set by a manual slideshow step (prev/next) so the item-change effect keeps
@@ -97,13 +101,15 @@ export function MobileViewer({
     setChromeVisible(true);
     if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
     idleTimerRef.current = window.setTimeout(
-      () => setChromeVisible(false),
+      () => { if (!videoPausedRef.current) setChromeVisible(false); },
       CHROME_IDLE_MS,
     );
   };
 
   useEffect(() => {
     if (!item) return;
+    // A new item starts unpinned; LiteVideo re-reports for videos.
+    videoPausedRef.current = false;
     // During a running slideshow, keep the chrome out of the way so it doesn't
     // flash on every AUTO-advance. But a MANUAL step (prev/next) should leave the
     // controls up — its onClick already pulsed them — so honor that flag.
@@ -135,12 +141,8 @@ export function MobileViewer({
     const dy = t.clientY - start.y;
     const dt = performance.now() - start.t;
 
-    // For videos, the native controls own taps (play/pause/seek). Only
-    // swipe-to-navigate is honored from this layer; tap-toggle-chrome is
-    // photo-only.
-    const isVideo = item?.kind === 'video';
-
-    if (!isVideo && Math.abs(dx) < 8 && Math.abs(dy) < 8 && dt < 350) {
+    // Tap toggles the chrome (for videos that includes the transport).
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8 && dt < 350) {
       if (chromeVisible) setChromeVisible(false);
       else pulseChrome();
       return;
@@ -168,14 +170,11 @@ export function MobileViewer({
     pulseChrome();
   };
 
-  // For videos the native player owns most of the UX, so the close/like
-  // chrome stays visible at all times (the native controls auto-hide on
-  // their own). For photos the chrome fades after CHROME_IDLE_MS unless
-  // touched again.
+  // Chrome fades after CHROME_IDLE_MS unless touched again (a paused video
+  // pins it — see videoPausedRef).
   const isVideo = item.kind === 'video';
-  const chromeClass = isVideo
-    ? ''
-    : `transition-opacity duration-200 ${chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`;
+  const chromeClass =
+    `transition-opacity duration-200 ${chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`;
 
   return (
     <div
@@ -193,13 +192,17 @@ export function MobileViewer({
           style={item.rotation ? { transform: `rotate(${item.rotation}deg)` } : undefined}
         />
       ) : (
-        <NativeVideo
+        <LiteVideo
+          key={item.uuid}
           src={item.mediaUrl}
           progressKey={`${item.librarySlug}:${item.uuid}`}
-          onFullscreenExit={onClose}
           onError={onPlaybackFailure ? () => onPlaybackFailure(item) : undefined}
           suspended={suspended}
           fit={fit}
+          onToggleFit={onToggleFit}
+          chromeVisible={chromeVisible}
+          onActivity={pulseChrome}
+          onPausedChange={onVideoPausedChange}
         />
       )}
 
@@ -266,8 +269,8 @@ export function MobileViewer({
       </div>
 
       {/* Bottom chrome. During a slideshow this hosts the speed control; the
-          rest of the time it's the photo's filename. On videos the native
-          controls live here, so we paint neither. */}
+          rest of the time it's the photo's filename. On videos LiteVideo
+          paints its own transport here, so we paint neither. */}
       {slideshow && onSlower && onFaster ? (
         <div
           onTouchStart={(e) => e.stopPropagation()}
@@ -336,141 +339,6 @@ export function MobileViewer({
         </div>
       ))}
     </div>
-  );
-}
-
-/**
- * Native HTML5 video with iOS/Android browser controls. We layer the
- * existing per-item progress memory on top so resuming a video on mobile
- * picks up where it left off (same key shape as desktop —
- * `<slug>:<uuid>` — so progress is shared cross-device).
- */
-function NativeVideo({
-  src,
-  progressKey,
-  onFullscreenExit,
-  onError,
-  suspended = false,
-  fit = 'cover',
-}: {
-  src: string;
-  progressKey: string;
-  onFullscreenExit: () => void;
-  /** Fired once per src when playback fails (feeds the cross-user auto-exclude). */
-  onError?: () => void;
-  suspended?: boolean;
-  fit?: 'cover' | 'contain';
-}) {
-  const ref = useRef<HTMLVideoElement>(null);
-  const lastSaveRef = useRef(0);
-  // Report a failure at most once per src (don't over-count the same encounter).
-  const errorReportedRef = useRef(false);
-  useEffect(() => { errorReportedRef.current = false; }, [src]);
-
-  // Pause when the screensaver comes up so the clip's audio doesn't play behind
-  // the black overlay. We don't auto-resume on exit — the user taps play.
-  useEffect(() => {
-    if (suspended) ref.current?.pause();
-  }, [suspended]);
-
-  const persist = (force = false) => {
-    const v = ref.current;
-    if (!v || !v.duration || Number.isNaN(v.duration)) return;
-    const now = Date.now();
-    if (!force && now - lastSaveRef.current < VIDEO_PROGRESS_SAVE_THROTTLE_MS) return;
-    setVideoProgress(progressKey, v.currentTime);
-    lastSaveRef.current = now;
-  };
-
-  // Flush on unmount / src change so navigating to the next item doesn't
-  // lose the position you were just at.
-  useEffect(() => {
-    return () => persist(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progressKey]);
-
-  // Auto-enter fullscreen as soon as metadata is ready. The tap on the
-  // thumbnail counts as the activation gesture — the mount + metadata
-  // chain is fast enough that browsers still consider the gesture live.
-  // On iOS Safari `webkitEnterFullscreen` hands you the actual native
-  // iOS video player (the polished one with AirPlay, scrub, etc.).
-  // Failures (denied, unsupported) silently fall back to the inline
-  // controls, so nothing breaks if the API isn't available.
-  useEffect(() => {
-    const v = ref.current;
-    if (!v) return;
-    let cancelled = false;
-
-    type IOSVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
-    const enter = () => {
-      if (cancelled) return;
-      const iosV = v as IOSVideo;
-      if (typeof iosV.webkitEnterFullscreen === 'function') {
-        try { iosV.webkitEnterFullscreen(); } catch { /* ignore */ }
-        return;
-      }
-      if (typeof v.requestFullscreen === 'function') {
-        v.requestFullscreen().catch(() => { /* denied / unsupported */ });
-      }
-    };
-
-    if (v.readyState >= 1) enter();
-    else v.addEventListener('loadedmetadata', enter, { once: true });
-
-    // Exit fullscreen → close the modal entirely, returning the user
-    // straight to the grid. iOS fires `webkitendfullscreen` on the video
-    // element; the standard API fires `fullscreenchange` on document and
-    // we treat any transition to no-fullscreen-element as our exit (only
-    // one element can be in fullscreen at a time per spec).
-    const onIosExit = () => onFullscreenExit();
-    const onStandardChange = () => {
-      if (!document.fullscreenElement) onFullscreenExit();
-    };
-    v.addEventListener('webkitendfullscreen', onIosExit);
-    document.addEventListener('fullscreenchange', onStandardChange);
-
-    return () => {
-      cancelled = true;
-      v.removeEventListener('loadedmetadata', enter);
-      v.removeEventListener('webkitendfullscreen', onIosExit);
-      document.removeEventListener('fullscreenchange', onStandardChange);
-    };
-  }, [src, onFullscreenExit]);
-
-  return (
-    <video
-      ref={ref}
-      src={src}
-      controls
-      autoPlay
-      playsInline
-      onError={() => {
-        if (!errorReportedRef.current) { errorReportedRef.current = true; onError?.(); }
-      }}
-      // Restore prior position when metadata is ready, skipping silly
-      // edge cases (within 2s of start or 5s of end).
-      onLoadedMetadata={(e) => {
-        const dur = e.currentTarget.duration;
-        const saved = getVideoProgress(progressKey);
-        if (
-          saved !== null &&
-          saved > VIDEO_PROGRESS_RESUME_MIN &&
-          dur > VIDEO_PROGRESS_RESUME_TAIL &&
-          saved < dur - VIDEO_PROGRESS_RESUME_TAIL
-        ) {
-          e.currentTarget.currentTime = saved;
-        }
-      }}
-      onTimeUpdate={() => persist(false)}
-      onPause={() => persist(true)}
-      onEnded={() => {
-        // Played all the way through — clear so next open starts fresh.
-        clearVideoProgress(progressKey);
-        lastSaveRef.current = 0;
-      }}
-      className={`absolute inset-0 w-full h-full bg-black
-                  ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
-    />
   );
 }
 
