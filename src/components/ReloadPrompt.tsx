@@ -3,9 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useSyncEvent } from '@/lib/sync';
 import { useScreensaverActive } from '@/lib/screensaver-active';
-import { KENNOOK_VERSION, KENNOOK_BUILD_ID, KENNOOK_DESKTOP_FP } from '@/lib/version';
-import { currentSurface } from '@/lib/surface';
-import { classifyBump } from '@/lib/semver';
+import { reloadNeed } from '@/lib/reload-policy';
 
 /**
  * Watches the `server-version` sync event (delivered on every SSE connect /
@@ -62,28 +60,14 @@ export function ReloadPrompt() {
   const screensaverActive = useScreensaverActive();
 
   useSyncEvent('server-version', (e) => {
-    // Identical to what this tab loaded against → nothing to do. We check BOTH
-    // version and buildId: the buildId (git sha) can be unchanged across a
-    // same-commit version bump, so a version difference must still prompt; and
-    // version can be unchanged across a rebuild at a different commit, so a
-    // buildId difference must still prompt.
-    if (e.version === KENNOOK_VERSION && e.buildId === KENNOOK_BUILD_ID) {
+    // Shared rule (src/lib/reload-policy.ts): version/build identical, or a
+    // desktop tab whose desktop code is unchanged → nothing to do.
+    const need = reloadNeed(e);
+    if (need === 'none') {
       setPrompt(null);
       return;
     }
-    const bump = classifyBump(KENNOOK_VERSION, e.version);
-    const severity = bump === 'major' || bump === 'minor' ? 'required' : 'recommended';
-    // Desktop tab, desktop code unchanged → nothing for it in this build.
-    if (
-      severity === 'recommended' &&
-      currentSurface() === 'desktop' &&
-      e.desktopFp != null &&
-      e.desktopFp !== 'dev' &&
-      e.desktopFp === KENNOOK_DESKTOP_FP
-    ) {
-      setPrompt(null);
-      return;
-    }
+    const severity = need;
     // Screensaver is up → the user isn't looking at or using the app, so update
     // silently: reload now instead of surfacing a banner. The persisted (per-
     // user) screensaver state re-opens it on load, so the swap is invisible.

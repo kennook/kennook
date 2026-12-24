@@ -98,18 +98,21 @@ interface Envelope {
 export type ConnectionStatus = 'ok' | 'unreachable';
 export interface ConnectionState {
   status: ConnectionStatus;
-  /** Build id the server most recently reported, or null before the first
-   *  successful heartbeat. On recovery a value != our baked build means the
-   *  bundle is stale (broken chunks) and the page must hard-reload. */
-  serverBuild: string | null;
+  /** Build the server most recently reported (version, build id, desktop
+   *  fingerprint), or null before the first successful heartbeat. On recovery
+   *  ConnectionGuard feeds it to reloadNeed() to decide hard-reload vs resume. */
+  serverBuild: ServerBuildInfo | null;
 }
+export interface ServerBuildInfo { buildId: string; version?: string; desktopFp?: string }
+const sameBuild = (a: ServerBuildInfo | null, b: ServerBuildInfo | null) =>
+  a?.buildId === b?.buildId && a?.version === b?.version && a?.desktopFp === b?.desktopFp;
 type ConnHandler = (s: ConnectionState) => void;
 
 /** Cross-tab BroadcastChannel messages that aren't sync Envelopes: the leader
  *  relays connection status to sibling windows, and followers can ask the
  *  leader to probe immediately (the manual "Try now"). */
 type ConnMessage =
-  | { __kind: 'conn'; status: ConnectionStatus; serverBuild: string | null }
+  | { __kind: 'conn'; status: ConnectionStatus; serverBuild: ServerBuildInfo | null }
   | { __kind: 'conn.req' };
 function isConnMessage(m: unknown): m is ConnMessage {
   return typeof m === 'object' && m !== null && '__kind' in m
@@ -170,7 +173,7 @@ class SyncBroker {
   // relayed to sibling windows over the BroadcastChannel so every window in a
   // browser shows the reconnect overlay together.
   private connection: ConnectionStatus = 'ok';
-  private serverBuild: string | null = null;
+  private serverBuild: ServerBuildInfo | null = null;
   private connHandlers = new Set<ConnHandler>();
   // Last time a screensaver toggle flowed through (published or received). The
   // poll trusts this recent intent and won't clobber a just-made change.
@@ -340,8 +343,13 @@ class SyncBroker {
         screensaver?: boolean; screensaverOwner?: string | null;
         audio?: string | null; rev?: string | null;
         config?: string | null; media?: string | null; build?: string;
+        version?: string; desktopFp?: string;
       };
-      this.markReachable(data.build);
+      this.markReachable(
+        data.build !== undefined
+          ? { buildId: data.build, version: data.version, desktopFp: data.desktopFp }
+          : undefined,
+      );
       this.handleScreensaverPoll(data.screensaver, data.screensaverOwner ?? null);
       this.handleAudioPoll(data.audio);
       this.handleDataRevPoll(data.rev);
@@ -375,7 +383,7 @@ class SyncBroker {
     void this.pollOnce();
   }
 
-  private markReachable(build: string | undefined): void {
+  private markReachable(build: ServerBuildInfo | undefined): void {
     if (build !== undefined) this.serverBuild = build;
     this.failCount = 0;
     if (this.connection !== 'ok') this.setConnection('ok');
@@ -393,8 +401,8 @@ class SyncBroker {
     this.bc?.postMessage({ __kind: 'conn', status, serverBuild: this.serverBuild } satisfies ConnMessage);
   }
 
-  private applyConnFromPeer(status: ConnectionStatus, serverBuild: string | null): void {
-    const changed = status !== this.connection || serverBuild !== this.serverBuild;
+  private applyConnFromPeer(status: ConnectionStatus, serverBuild: ServerBuildInfo | null): void {
+    const changed = status !== this.connection || !sameBuild(serverBuild, this.serverBuild);
     this.connection = status;
     this.serverBuild = serverBuild;
     if (changed) this.emitConnection();

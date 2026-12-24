@@ -133,6 +133,17 @@ interface Props {
  *   → tap           next item (via onNext prop)
  *   → hold          fast-forward (scrub forward)
  */
+/** Is the KenNook server answering? Any non-5xx counts (same rule as the sync
+ *  heartbeat), so an auth hiccup doesn't read as an outage. */
+async function serverReachable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/sync/state', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 export function VideoPlayer({
   src,
   autoPlay = true,
@@ -219,6 +230,39 @@ export function VideoPlayer({
     if (el) { try { el.load(); void el.play().catch(() => {}); } catch { /* ignore */ } }
   };
 
+  // Server outage vs. broken file. With ranged streaming the <video> keeps
+  // fetching chunks, so a server restart surfaces as a media `error` mid-play.
+  // On error we first ask the server whether it's there. If it isn't, that's an
+  // outage, not a damaged file: no error panel, no auto-skip, no failure report
+  // toward auto-exclude. We remember the position, poll until the server
+  // answers, then reload the source and seek back, so playback simply carries
+  // on once the reconnect overlay clears.
+  const [outage, setOutage] = useState(false);
+  const outageResumeAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    setOutage(false);
+    outageResumeAtRef.current = null;
+  }, [src]);
+  useEffect(() => {
+    if (!outage) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (cancelled) return;
+      if (await serverReachable()) {
+        if (cancelled) return;
+        setOutage(false);
+        setBuffering(true);
+        const el = videoRef.current;
+        if (el) { try { el.load(); if (autoPlay) void el.play().catch(() => {}); } catch { /* ignore */ } }
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), 3000);
+    };
+    timer = window.setTimeout(() => void tick(), 1500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [outage, autoPlay]);
+
   // Auto-skip a broken video in a running slideshow: count down, then advance.
   // Enabled only while `onAutoSkipError` is set (the parent gates that on
   // slideshow-active-and-not-paused), so pausing the slideshow — or Retry /
@@ -263,7 +307,9 @@ export function VideoPlayer({
   // restart the pipeline, the automatic equivalent of reopening. Skipped while a
   // pause gate (screensaver) is engaged so it can't fight that.
   useEffect(() => {
-    if (!buffering || damaged) return;
+    // During a server outage the outage poll owns recovery; restarting the load
+    // here would just fail against a server that isn't there.
+    if (!buffering || damaged || outage) return;
     if (!videoRef.current) return;
     let stalledTicks = 0;
     let lastBufferedEnd = -1;
@@ -302,7 +348,7 @@ export function VideoPlayer({
       }
     }, 3000);
     return () => window.clearInterval(id);
-  }, [buffering, damaged, autoPlay, forcePaused, src]);
+  }, [buffering, damaged, outage, autoPlay, forcePaused, src]);
 
   // Release the media decoder on unmount. A detached <video> keeps its src +
   // buffered data and — because it autoPlays — KEEPS DECODING off-screen until
@@ -737,19 +783,37 @@ export function VideoPlayer({
         // missed (the silent-stall case), clear the spinner as soon as we have
         // future data rather than waiting on the watchdog poll.
         onLoadedData={(e) => { if (e.currentTarget.readyState >= 3) setBuffering(false); }}
-        onError={() => {
-          setBuffering(false);
-          setDamaged(true);
-          // Count this failed encounter once (toward the cross-user auto-exclude).
-          if (!failureReportedRef.current) {
-            failureReportedRef.current = true;
-            onPlaybackFailure?.();
-          }
+        onError={(e) => {
+          const at = e.currentTarget.currentTime;
+          // Hold the spinner while we work out whether the server is gone.
+          setBuffering(true);
+          void serverReachable().then((up) => {
+            if (!up) {
+              // Outage (server restarting / network gone): resume later, at `at`.
+              outageResumeAtRef.current = at > 0 ? at : outageResumeAtRef.current;
+              setOutage(true);
+              return;
+            }
+            setBuffering(false);
+            setDamaged(true);
+            // Count this failed encounter once (toward the cross-user auto-exclude).
+            if (!failureReportedRef.current) {
+              failureReportedRef.current = true;
+              onPlaybackFailure?.();
+            }
+          });
         }}
         onLoadedMetadata={(e) => {
           const dur = e.currentTarget.duration;
           setDuration(dur);
           trimFiredRef.current = false;
+          // Recovering from a server outage: go straight back to where it was.
+          if (outageResumeAtRef.current != null) {
+            const at = outageResumeAtRef.current;
+            outageResumeAtRef.current = null;
+            e.currentTarget.currentTime = Math.max(0, Math.min(dur - 0.1, at));
+            return;
+          }
           // Initial seek wins over saved progress AND trim — search-result
           // deep-links (?t=ms) explicitly point at a moment the user wants to
           // see; the resume-progress UX would otherwise yank them elsewhere.

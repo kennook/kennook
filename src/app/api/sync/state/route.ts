@@ -15,7 +15,7 @@
 import { NextRequest } from 'next/server';
 import { getScreensaverState, getScreensaverOwner, getAudioSolo, getDataRev, getConfigRev, getMediaRev } from '@/server/sync-broker';
 import { getSession } from '@/server/auth';
-import { KENNOOK_BUILD_ID } from '@/lib/version';
+import { KENNOOK_BUILD_ID, KENNOOK_VERSION, KENNOOK_DESKTOP_FP } from '@/lib/version';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -36,6 +36,8 @@ export async function GET(req: NextRequest): Promise<Response> {
       config: getConfigRev(),
       media: getMediaRev(),
       build: KENNOOK_BUILD_ID,
+      version: KENNOOK_VERSION,
+      desktopFp: KENNOOK_DESKTOP_FP,
     },
     { headers: { 'Cache-Control': 'no-store' } },
   );

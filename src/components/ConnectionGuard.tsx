@@ -3,7 +3,7 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnection, useSync } from '@/lib/sync';
-import { KENNOOK_BUILD_ID } from '@/lib/version';
+import { reloadNeed } from '@/lib/reload-policy';
 
 /**
  * A single, consistent "the server is unreachable" experience.
@@ -16,8 +16,9 @@ import { KENNOOK_BUILD_ID } from '@/lib/version';
  * over, and it keeps probing (fast, then backing off) until the server answers.
  *
  * On recovery it does the minimum needed:
- *   • the server came back on a DIFFERENT build  → the loaded bundle is stale
- *     (its lazy chunks would 404), so hard-reload to the fresh build.
+ *   • the server came back on a build this tab must reload for (reloadNeed:
+ *     any change for mobile, desktop-code changes for desktop, any minor/major
+ *     bump) → hard-reload to the fresh build.
  *   • the server came back on the SAME build      → just dismiss and refetch
  *     active queries; in-page state (scroll, open viewer) is kept.
  *
@@ -61,7 +62,11 @@ export function ConnectionGuard() {
 
     if (status === 'ok' && prev === 'unreachable') {
       setDownSince(null);
-      const staleBuild = serverBuild != null && serverBuild !== KENNOOK_BUILD_ID;
+      // Same rule as the reload banner: a desktop tab whose desktop code is
+      // unchanged resumes in place even across a rebuild (its chunks still
+      // exist under the same content hashes; ReloadPrompt's ChunkLoadError
+      // backstop covers the rare miss).
+      const staleBuild = serverBuild != null && reloadNeed(serverBuild) !== 'none';
       if (staleBuild) {
         // New build is live — our chunks are stale. Reload to recover cleanly.
         if (!reloadingRef.current) {
