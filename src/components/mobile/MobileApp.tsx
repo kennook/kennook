@@ -19,10 +19,12 @@ const PAGE_SIZE = 60;
 const MAX_RATING = 5;
 
 // Slideshow dwell bounds (shared `slideshowPhotoMs` preference, same range as
-// the desktop `,`/`.` controls). Mobile steps in whole seconds so the readout
-// stays clean (6s, 7s…) rather than inheriting the 5.5s default's half-second.
+// the desktop `,`/`.` controls). Mobile steps along SLIDESHOW_LADDER_S so the
+// readout stays clean (6s, 8s, 10s, 20s…) and long dwells are a few taps away.
 const SLIDESHOW_MIN_MS = 2000;
 const SLIDESHOW_MAX_MS = 60000;
+/** Rungs (seconds) the mobile −/+ dwell buttons step through. */
+const SLIDESHOW_LADDER_S = [2, 3, 4, 5, 6, 8, 10, 20, 30, 40, 50, 60] as const;
 
 type Tab = 'library' | 'playlists' | 'people';
 
@@ -79,10 +81,16 @@ export function MobileApp() {
   // (per-device). Defaults to 'cover' (fills the screen); the viewer has a toggle.
   const [fit, setFit] = usePreference('defaultFit');
   // Step to the next/previous whole second (dir: +1 slower, -1 faster), clamped.
+  // Dwell ladder: fine steps where they matter (short dwells), 10s steps for
+  // long ones, so reaching 60s is a handful of taps instead of dozens.
+  // From an off-ladder value (e.g. the 5.5s default) it moves to the next rung.
   const stepSlideshowSpeed = (dir: 1 | -1) => {
     const sec = slideshowPhotoMs / 1000;
-    const nextSec = dir > 0 ? Math.floor(sec) + 1 : Math.ceil(sec) - 1;
-    setSlideshowPhotoMs(Math.min(SLIDESHOW_MAX_MS, Math.max(SLIDESHOW_MIN_MS, nextSec * 1000)));
+    const next = dir > 0
+      ? SLIDESHOW_LADDER_S.find((s) => s > sec + 1e-6)
+      : [...SLIDESHOW_LADDER_S].reverse().find((s) => s < sec - 1e-6);
+    if (next == null) return;
+    setSlideshowPhotoMs(Math.min(SLIDESHOW_MAX_MS, Math.max(SLIDESHOW_MIN_MS, next * 1000)));
   };
 
   const inPlaylist = !!url.playlist;
