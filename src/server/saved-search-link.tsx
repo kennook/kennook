@@ -36,6 +36,7 @@ function buildQuery(librarySlug: string, search: Record<string, unknown>, play: 
     if (v == null || v === '') continue;
     params.set(urlKey, String(v));
   }
+  if (search.excludeDisliked === true) params.set('xdis', '1');
   // Shuffle is stored as on/off; deal a fresh seed on every visit.
   if (search.shuffle === true) params.set('shuffle', String(Math.floor(Math.random() * 2_000_000_000)));
   for (const k of ['tags', 'mentioned'] as const) {
