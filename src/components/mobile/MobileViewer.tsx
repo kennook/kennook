@@ -183,6 +183,35 @@ export function MobileViewer({
     return () => root.removeEventListener('touchmove', onMove);
   }, [hasItem]);
 
+  // Scroll lock while the viewer is open. The grid scrolls the WINDOW, and on
+  // iOS any scroll of the page underneath (a drag that leaks past a control,
+  // a rubber-band) collapses/expands Safari's toolbars — which shifts the
+  // viewport and throws off taps on buttons and the bookmark wheel. overflow:
+  // hidden alone isn't honoured by iOS, so pin the body with position: fixed
+  // at the current offset and restore the exact scroll position on close.
+  useEffect(() => {
+    if (!hasItem) return;
+    const { body, documentElement: html } = document;
+    const y = window.scrollY;
+    const prev = {
+      position: body.style.position, top: body.style.top, left: body.style.left,
+      right: body.style.right, width: body.style.width, overflow: body.style.overflow,
+      htmlOverscroll: html.style.overscrollBehavior,
+    };
+    Object.assign(body.style, {
+      position: 'fixed', top: `-${y}px`, left: '0', right: '0', width: '100%', overflow: 'hidden',
+    });
+    html.style.overscrollBehavior = 'none';
+    return () => {
+      Object.assign(body.style, {
+        position: prev.position, top: prev.top, left: prev.left,
+        right: prev.right, width: prev.width, overflow: prev.overflow,
+      });
+      html.style.overscrollBehavior = prev.htmlOverscroll;
+      window.scrollTo(0, y);
+    };
+  }, [hasItem]);
+
   // A new item after a committed swipe → slide it in from the far side.
   useEffect(() => {
     const from = enterFromRef.current;
@@ -273,7 +302,7 @@ export function MobileViewer({
   return (
     <div
       ref={rootRef}
-      className="fixed inset-0 z-50 bg-black overflow-hidden overscroll-none"
+      className="fixed inset-0 z-50 bg-black overflow-hidden overscroll-none touch-manipulation"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
       onTouchCancel={() => { touchRef.current = null; axisRef.current = null; setStage(0, 220); }}
