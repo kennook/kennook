@@ -44,6 +44,10 @@ interface Props {
   /** Photo-aware prev/next for the slideshow transport (wrap; skip videos). */
   onSlideshowPrev?: () => void;
   onSlideshowNext?: () => void;
+  /** "Play all" for videos: advance to the next video when one ends. */
+  playAll?: boolean;
+  onTogglePlayAll?: () => void;
+  onVideoEnded?: () => void;
 }
 
 /**
@@ -61,6 +65,7 @@ export function MobileViewer({
   slideshow = false, canSlideshow = false, onToggleSlideshow,
   slideshowMs = 0, onSlower, onFaster, atMinSpeed = false, atMaxSpeed = false,
   fit = 'cover', onToggleFit, onSlideshowPrev, onSlideshowNext,
+  playAll = false, onTogglePlayAll, onVideoEnded,
 }: Props) {
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
@@ -193,7 +198,10 @@ export function MobileViewer({
         />
       ) : (
         <LiteVideo
-          key={item.uuid}
+          // Stable key: one <video> element across items, so "Play all" can
+          // swap the src without leaving native fullscreen, and iOS keeps the
+          // element's user-gesture playback permission (sound stays on).
+          key="video"
           src={item.mediaUrl}
           progressKey={`${item.librarySlug}:${item.uuid}`}
           onError={onPlaybackFailure ? () => onPlaybackFailure(item) : undefined}
@@ -203,6 +211,9 @@ export function MobileViewer({
           chromeVisible={chromeVisible}
           onActivity={pulseChrome}
           onPausedChange={onVideoPausedChange}
+          playAll={playAll}
+          onTogglePlayAll={onTogglePlayAll}
+          onEnded={onVideoEnded}
         />
       )}
 

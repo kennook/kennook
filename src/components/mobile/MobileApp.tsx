@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import { windowShuffleSeed } from '@/lib/shuffle-salt';
 import { usePageState } from '@/lib/url-state';
@@ -36,6 +36,8 @@ type Tab = 'library' | 'playlists' | 'people' | 'saved';
  * slideshow is images-only — videos are skipped (auto-advancing through
  * videos isn't supported on mobile yet).
  */
+const PLAY_ALL_KEY = 'kn.mobile.playAll';
+
 function stepPhotoIndex(items: MediaItemDto[], from: number, dir: 1 | -1): number {
   const n = items.length;
   for (let step = 1; step <= n; step++) {
@@ -318,6 +320,50 @@ export function MobileApp() {
     const url = next >= 0 ? items[next].previewUrl : null;
     if (url) { const img = new Image(); img.src = url; }
   }, [slideshow, selected, items]);
+
+  // "Play all" for videos. Mobile-only, so it lives in its own localStorage key
+  // rather than the shared preferences store (keeps desktops out of the
+  // reload set). When a video ends: jump to the next VIDEO in the list,
+  // skipping photos; if the loaded set has none left, pull the next page and
+  // retry; at the true end, wrap to the first video.
+  const [playAll, setPlayAll] = useState(false);
+  useEffect(() => {
+    try { setPlayAll(localStorage.getItem(PLAY_ALL_KEY) === '1'); } catch { /* ignore */ }
+  }, []);
+  const togglePlayAll = () => setPlayAll((on) => {
+    const next = !on;
+    try { localStorage.setItem(PLAY_ALL_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+    return next;
+  });
+  // The video that ended (and how many items were loaded then) while we wait
+  // for another page.
+  const [awaitingMoreFrom, setAwaitingMoreFrom] =
+    useState<{ uuid: string; count: number } | null>(null);
+  const advanceVideo = useCallback((fromUuid: string) => {
+    const from = items.findIndex((i) => i.uuid === fromUuid);
+    if (from < 0) return;
+    for (let i = from + 1; i < items.length; i++) {
+      if (items[i].kind === 'video') { setAwaitingMoreFrom(null); setSelectedUuid(items[i].uuid); return; }
+    }
+    if (hasMore) {
+      setAwaitingMoreFrom({ uuid: fromUuid, count: items.length });
+      if (!isFetchingNextPage) void fetchNextPage();
+      return;
+    }
+    setAwaitingMoreFrom(null);
+    const first = items.findIndex((i) => i.kind === 'video');
+    if (first >= 0 && first !== from) setSelectedUuid(items[first].uuid);
+  }, [items, hasMore, isFetchingNextPage, fetchNextPage]);
+  // Retry once the next page lands (items grew, or there's nothing more).
+  useEffect(() => {
+    if (!awaitingMoreFrom || isFetchingNextPage) return;
+    if (selectedUuid !== awaitingMoreFrom.uuid) { setAwaitingMoreFrom(null); return; }
+    if (items.length === awaitingMoreFrom.count && hasMore) return;
+    advanceVideo(awaitingMoreFrom.uuid);
+  }, [awaitingMoreFrom, isFetchingNextPage, items, hasMore, selectedUuid, advanceVideo]);
+  const onVideoEnded = () => {
+    if (playAll && selected?.kind === 'video' && !screensaverOpen) advanceVideo(selected.uuid);
+  };
 
   // Leaving the viewer ends the slideshow.
   const closeViewer = () => { setSlideshow(false); setSelectedUuid(null); };
@@ -628,6 +674,9 @@ export function MobileApp() {
         onToggleFit={() => setFit(fit === 'cover' ? 'contain' : 'cover')}
         onSlideshowPrev={() => slideshowStep(-1)}
         onSlideshowNext={() => slideshowStep(1)}
+        playAll={playAll}
+        onTogglePlayAll={togglePlayAll}
+        onVideoEnded={onVideoEnded}
         onClose={closeViewer}
         onPrev={onPrev}
         onNext={onNext}

@@ -46,6 +46,9 @@ export function LiteVideo({
   chromeVisible,
   onActivity,
   onPausedChange,
+  playAll = false,
+  onTogglePlayAll,
+  onEnded,
 }: {
   src: string;
   progressKey: string;
@@ -61,6 +64,11 @@ export function LiteVideo({
   onActivity: () => void;
   /** Lets the viewer keep its chrome pinned while the video is paused. */
   onPausedChange?: (paused: boolean) => void;
+  /** "Play all": when a video ends, the viewer moves on to the next one. */
+  playAll?: boolean;
+  onTogglePlayAll?: () => void;
+  /** Fired when playback reaches the end (the viewer advances if playAll). */
+  onEnded?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const lastSaveRef = useRef(0);
@@ -107,9 +115,16 @@ export function LiteVideo({
 
   useEffect(() => { onPausedChange?.(paused); }, [paused, onPausedChange]);
 
+  // Last known position, tagged with the item it belongs to. The <video>
+  // element is reused across items (so native fullscreen and the autoplay
+  // permission survive "Play all"), which means by the time an item-change
+  // cleanup runs the element already holds the NEXT src — so flush from this
+  // snapshot, not from the element.
+  const lastPosRef = useRef<{ key: string; t: number } | null>(null);
   const persist = (force = false) => {
     const v = ref.current;
     if (!v || !v.duration || Number.isNaN(v.duration)) return;
+    lastPosRef.current = { key: progressKey, t: v.currentTime };
     const now = Date.now();
     if (!force && now - lastSaveRef.current < PROGRESS_SAVE_THROTTLE_MS) return;
     setVideoProgress(progressKey, v.currentTime);
@@ -117,9 +132,12 @@ export function LiteVideo({
   };
 
   // Flush on unmount / item change so the next open resumes here.
-  useEffect(() => () => persist(true),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [progressKey]);
+  useEffect(() => () => {
+    const last = lastPosRef.current;
+    if (last && last.key === progressKey) setVideoProgress(last.key, last.t);
+    lastPosRef.current = null;
+    lastSaveRef.current = 0;
+  }, [progressKey]);
 
   // Start playing. The thumbnail tap is the user gesture, so sound is normally
   // allowed; if the browser refuses anyway, fall back to muted playback and let
@@ -263,8 +281,10 @@ export function LiteVideo({
         onProgress={updateBuffered}
         onEnded={() => {
           clearVideoProgress(progressKey);
+          lastPosRef.current = null;
           lastSaveRef.current = 0;
           setPaused(true);
+          onEnded?.();
         }}
       />
 
@@ -329,6 +349,19 @@ export function LiteVideo({
           <span>{formatTime(shown)}</span>
           <span className="text-zinc-500">/ {formatTime(duration)}</span>
           <span className="flex-1" />
+          {onTogglePlayAll && (
+            <button
+              onClick={() => { onTogglePlayAll(); onActivity(); }}
+              aria-label="Play all"
+              aria-pressed={playAll}
+              title={playAll ? 'Play all: on — next video starts when this one ends' : 'Play all: off'}
+              className={`h-9 px-2.5 mr-1 rounded-full flex items-center gap-1 text-[11px] font-semibold
+                          transition ${playAll ? 'bg-white text-zinc-900' : 'bg-white/10 text-zinc-200'}`}
+            >
+              <PlayAllIcon />
+              Play all
+            </button>
+          )}
           <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute}>
             {muted ? <MutedIcon /> : <SoundIcon />}
           </IconButton>
@@ -434,6 +467,15 @@ function MutedIcon() {
          strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" />
       <path d="M10.5 6l4 4M14.5 6l-4 4" />
+    </svg>
+  );
+}
+
+function PlayAllIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M4 5.5v13l9-6.5-9-6.5Z" />
+      <path d="M13 5.5v13l9-6.5-9-6.5Z" opacity="0.6" />
     </svg>
   );
 }
