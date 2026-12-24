@@ -10,6 +10,7 @@ import { serverReachable } from '@/lib/server-reachable';
 import { useSync, useSyncEvent } from '@/lib/sync';
 import { readAudioOwner, writeAudioOwner } from '@/lib/audio-owner';
 import { trpc } from '@/lib/trpc-client';
+import { MobileMarksSheet } from './MobileMarksSheet';
 
 const PROGRESS_SAVE_THROTTLE_MS = 2000;
 const RESUME_MIN_S = 2;
@@ -135,6 +136,59 @@ export function LiteVideo({
   useSyncEvent('item.climax.changed', (e) => {
     if (e.uuid === uuid) void utils.media.getClimax.invalidate(ident);
   });
+  useSyncEvent('item.bookmark.changed', (e) => {
+    if (e.uuid === uuid) void utils.media.listBookmarks.invalidate(ident);
+  });
+  useSyncEvent('item.trim.changed', (e) => {
+    if (e.uuid === uuid) void utils.media.getTrim.invalidate(ident);
+  });
+
+  // ── Bookmarks / climax editing (the marks sheet) ──
+  // `marksAt` = the moment captured when the sheet opened (null = closed).
+  const [marksAt, setMarksAt] = useState<number | null>(null);
+  const topLabelsQ = trpc.media.topBookmarkLabels.useQuery(
+    { librarySlug }, { enabled: marksAt != null },
+  );
+  const refreshBookmarks = () => {
+    void utils.media.listBookmarks.invalidate(ident);
+    void utils.media.topBookmarkLabels.invalidate({ librarySlug });
+  };
+  const addBookmarkM = trpc.media.addBookmark.useMutation({ onSuccess: refreshBookmarks });
+  const removeBookmarkM = trpc.media.removeBookmark.useMutation({ onSuccess: refreshBookmarks });
+  const setClimaxM = trpc.media.setClimax.useMutation({
+    onSuccess: () => void utils.media.getClimax.invalidate(ident),
+  });
+  const clearClimaxM = trpc.media.clearClimax.useMutation({
+    onSuccess: () => void utils.media.getClimax.invalidate(ident),
+  });
+  const openMarks = () => {
+    setMarksAt(Math.round((ref.current?.currentTime ?? 0) * 1000));
+    onActivity();
+  };
+  // A different video under an open sheet → close it (never save onto the wrong clip).
+  useEffect(() => { setMarksAt(null); }, [src]);
+
+  // ── Autoplay trim — enforced during "Play all" (desktop: the slideshow) ──
+  const trimStartS = playAll && trimQ.data?.startMs != null ? trimQ.data.startMs / 1000 : null;
+  const trimEndS = playAll && trimQ.data?.endMs != null ? trimQ.data.endMs / 1000 : null;
+  const trimFiredRef = useRef(false);
+  useEffect(() => { trimFiredRef.current = false; }, [src]);
+  // Trim arrived after the metadata (or Play all was just switched on at the
+  // very start): still skip the intro.
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || trimStartS == null || !v.duration) return;
+    if (v.currentTime < 1.5 && v.currentTime < trimStartS - 0.5) {
+      v.currentTime = Math.min(v.duration - 0.1, trimStartS);
+    }
+  }, [trimStartS]);
+  const finish = () => {
+    clearVideoProgress(progressKey);
+    lastPosRef.current = null;
+    lastSaveRef.current = 0;
+    setPaused(true);
+    onEnded?.();
+  };
   const jumpToClimax = () => {
     const v = ref.current;
     if (!v || jumpTargetMs == null) return false;
@@ -357,6 +411,11 @@ export function LiteVideo({
             if (resume.playing && !suspended) v.play().catch(() => {});
             return;
           }
+          // Play all + trim-in: start at the trim point (wins over resume).
+          if (trimStartS != null) {
+            v.currentTime = Math.max(0, Math.min((v.duration || 0) - 0.1, trimStartS));
+            return;
+          }
           const saved = getVideoProgress(progressKey);
           if (
             saved !== null &&
@@ -368,16 +427,50 @@ export function LiteVideo({
           }
         }}
         onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
-        onTimeUpdate={(e) => { setCurrent(e.currentTarget.currentTime); persist(false); }}
-        onProgress={updateBuffered}
-        onEnded={() => {
-          clearVideoProgress(progressKey);
-          lastPosRef.current = null;
-          lastSaveRef.current = 0;
-          setPaused(true);
-          onEnded?.();
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrent(t);
+          persist(false);
+          // Play all + trim-out: treat the trim end as the end of the video.
+          if (trimEndS != null && t >= trimEndS && !trimFiredRef.current) {
+            trimFiredRef.current = true;
+            e.currentTarget.pause();
+            finish();
+          }
         }}
+        onProgress={updateBuffered}
+        onEnded={() => { if (!trimFiredRef.current) finish(); }}
       />
+
+      {marksAt != null && (
+        <MobileMarksSheet
+          atMs={marksAt}
+          labels={topLabelsQ.data ?? []}
+          bookmarks={bookmarksQ.data?.bookmarks ?? []}
+          climaxMs={climaxMs}
+          onAdd={(label) => {
+            addBookmarkM.mutate({ uuid, librarySlug, timestampMs: marksAt, label });
+            flash(`Bookmarked “${label}” at ${formatTime(marksAt / 1000)}`);
+            setMarksAt(null);
+          }}
+          onSetClimax={() => {
+            setClimaxM.mutate({ uuid, librarySlug, timestampMs: marksAt });
+            flash(`Climax set at ${formatTime(marksAt / 1000)}`);
+            setMarksAt(null);
+          }}
+          onClearClimax={() => {
+            clearClimaxM.mutate({ uuid, librarySlug });
+            flash('Climax cleared');
+          }}
+          onJump={(ms) => {
+            const v = ref.current;
+            if (v) { v.currentTime = ms / 1000; setCurrent(v.currentTime); }
+            setMarksAt(null);
+          }}
+          onRemove={(id) => removeBookmarkM.mutate({ id, librarySlug })}
+          onClose={() => setMarksAt(null)}
+        />
+      )}
 
       {notice && (
         <div className="absolute top-[max(env(safe-area-inset-top),0.75rem)] mt-16 inset-x-0 z-20
@@ -416,12 +509,42 @@ export function LiteVideo({
                     pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)]
                     bg-gradient-to-t from-black/75 to-transparent`}
       >
+        {onTogglePlayAll && (
+          <div className="flex justify-end -mb-1">
+            <button
+              onClick={() => { onTogglePlayAll(); onActivity(); }}
+              aria-label="Play all"
+              aria-pressed={playAll}
+              title={playAll ? 'Play all: on — next video starts when this one ends' : 'Play all: off'}
+              className={`h-9 px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold
+                          transition ${playAll ? 'bg-white text-zinc-900' : 'bg-white/10 text-zinc-200'}`}
+            >
+              <PlayAllIcon />
+              Play all
+            </button>
+          </div>
+        )}
         <div className="relative h-8 flex items-center">
           {/* Track, buffered, played — painted under a transparent range input. */}
           <div className="absolute inset-x-0 h-1 rounded-full bg-white/20 overflow-hidden">
             <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: pct(buffered) }} />
             <div className="absolute inset-y-0 left-0 bg-white" style={{ width: pct(shown) }} />
           </div>
+          {duration > 0 && (trimStartS != null || trimEndS != null) && (
+            <>
+              <div className="absolute h-1 left-0 bg-black/60 pointer-events-none"
+                   style={{ width: pct(Math.min(duration, trimStartS ?? 0)) }} />
+              <div className="absolute h-1 right-0 bg-black/60 pointer-events-none"
+                   style={{ width: `calc(100% - ${pct(Math.min(duration, trimEndS ?? duration))})` }} />
+            </>
+          )}
+          {duration > 0 && bookmarksQ.data?.bookmarks.map((b) => (
+            <div
+              key={b.id}
+              className="absolute w-0.5 h-2.5 -ml-px rounded-sm bg-sky-300/90 pointer-events-none"
+              style={{ left: pct(Math.min(duration, b.timestampMs / 1000)) }}
+            />
+          ))}
           {climaxMs != null && duration > 0 && (
             <div
               className="absolute w-1 h-3 -ml-0.5 rounded-sm bg-amber-400 pointer-events-none"
@@ -455,19 +578,9 @@ export function LiteVideo({
           <span>{formatTime(shown)}</span>
           <span className="text-zinc-500">/ {formatTime(duration)}</span>
           <span className="flex-1" />
-          {onTogglePlayAll && (
-            <button
-              onClick={() => { onTogglePlayAll(); onActivity(); }}
-              aria-label="Play all"
-              aria-pressed={playAll}
-              title={playAll ? 'Play all: on — next video starts when this one ends' : 'Play all: off'}
-              className={`h-9 px-2.5 mr-1 rounded-full flex items-center gap-1 text-[11px] font-semibold
-                          transition ${playAll ? 'bg-white text-zinc-900' : 'bg-white/10 text-zinc-200'}`}
-            >
-              <PlayAllIcon />
-              Play all
-            </button>
-          )}
+          <IconButton label="Bookmarks & climax" onClick={openMarks}>
+            <BookmarkIcon />
+          </IconButton>
           {jumpTargetMs != null && (
             <button
               onClick={climaxClick}
@@ -589,6 +702,15 @@ function MutedIcon() {
          strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" />
       <path d="M10.5 6l4 4M14.5 6l-4 4" />
+    </svg>
+  );
+}
+
+function BookmarkIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinejoin="round" aria-hidden>
+      <path d="M6 3.5h12v17l-6-4.25-6 4.25v-17Z" />
     </svg>
   );
 }
