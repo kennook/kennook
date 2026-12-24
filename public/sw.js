@@ -34,15 +34,24 @@ async function navigate(req) {
     timer = setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([fetch(req), timeout]);
+    const res = await Promise.race([fetch(req), timeout]);
+    // A gateway error (a proxy in front of a restarting app server): show the
+    // fallback page, which sees the LAN answering, waits, and reloads — it
+    // never hops to the relay on an answer like this.
+    if (res.status >= 502 && res.status <= 504) return fallback();
+    return res;
   } catch {
-    return new Response(FALLBACK_HTML, {
-      status: 503,
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
-    });
+    return fallback();
   } finally {
     clearTimeout(timer);
   }
+}
+
+function fallback() {
+  return new Response(FALLBACK_HTML, {
+    status: 503,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }
 
 const FALLBACK_HTML = `<!doctype html>
@@ -68,14 +77,17 @@ const FALLBACK_HTML = `<!doctype html>
 </style></head>
 <body><main>
   <div class="spin" id="spin"></div>
-  <h1 id="title">Switching connection…</h1>
-  <p id="msg">This device can't reach your library on this network. Trying the remote connection.</p>
+  <h1 id="title">Checking your connection…</h1>
+  <p id="msg">Reconnecting to your library.</p>
   <small id="status"></small>
   <button id="retry" hidden>Try now</button>
 </main>
 <script>
 (function () {
-  var HOP_KEY = 'kn.hop', MAX_HOPS = 3, WINDOW_MS = 600000, RETRY_MS = 10000;
+  var HOP_KEY = 'kn.hop', MAX_HOPS = 3, WINDOW_MS = 600000, RETRY_MS = 5000;
+  // Mirrors LanFallback: hop only after the LAN has been SILENT (no HTTP
+  // answer at all) for GONE_STREAK checks spanning MIN_GONE_MS.
+  var GONE_STREAK = 3, MIN_GONE_MS = 15000, streak = 0, firstGoneAt = 0;
   var remote = 'https://' + location.hostname.replace(/^local\\./, '');
   var $ = function (id) { return document.getElementById(id); };
   var timer;
@@ -99,42 +111,74 @@ const FALLBACK_HTML = `<!doctype html>
   }
   function later() { clearTimeout(timer); timer = setTimeout(attempt, RETRY_MS); }
 
+  // Resolves 'gone' (network error / timeout) or the HTTP status. Any status —
+  // even a 502 while the app server restarts — means we're still home.
+  function checkLan() {
+    var c = new AbortController(); var t = setTimeout(function () { c.abort(); }, 6000);
+    return fetch('/api/sync/state', { cache: 'no-store', signal: c.signal })
+      .then(function (r) { clearTimeout(t); return r.status; },
+            function () { clearTimeout(t); return 'gone'; });
+  }
+
   function attempt() {
+    clearTimeout(timer);
     if (!navigator.onLine) {
       show('You’re offline', 'Connect to Wi-Fi or mobile data and KenNook will pick back up.', 'Waiting for a connection…', false);
       return;
     }
-    show('Switching connection…', 'This device can’t reach your library on this network. Trying the remote connection.', 'Checking…', true);
-    // Home network actually fine (server restarted / slow)? Just load the page.
-    reach('/api/sync/state', {}, 2500, function (r) { return r.status < 500; }).then(function (lanUp) {
-      if (lanUp) {
-        // Reload at most once per 30s, so a page that keeps failing while the
-        // API answers can't spin; after that, leave it to the button.
-        var last = Number(sessionStorage.getItem('kn.swReloadAt') || 0);
-        if (Date.now() - last > 30000) {
-          sessionStorage.setItem('kn.swReloadAt', String(Date.now()));
-          location.reload();
-        } else {
-          show('Your library is slow to respond', 'Your home server is reachable but the page didn’t load.', '', false);
+    checkLan().then(function (lan) {
+      if (lan !== 'gone') {
+        streak = 0; firstGoneAt = 0;
+        if (lan < 500) {
+          // Back. Reload at most once per 30s so a page that keeps failing
+          // while the API answers can't spin; otherwise keep polling.
+          var last = Number(sessionStorage.getItem('kn.swReloadAt') || 0);
+          if (Date.now() - last > 30000) {
+            sessionStorage.setItem('kn.swReloadAt', String(Date.now()));
+            location.reload();
+            return;
+          }
         }
+        show('Your library is restarting', 'Your home server is reachable and starting back up. This page reloads on its own.', 'Waiting for the server…', true);
+        later();
+        return;
+      }
+      streak++;
+      if (!firstGoneAt) firstGoneAt = Date.now();
+      if (streak < GONE_STREAK || Date.now() - firstGoneAt < MIN_GONE_MS) {
+        show('Checking your connection…', 'Can’t reach your library on this network yet. Giving it a few more seconds before switching to the remote connection.', '', true);
+        later();
         return;
       }
       if (hop() >= MAX_HOPS) {
         show('Can’t reach your library', 'The connection keeps changing, so KenNook stopped switching automatically.', '', false);
         return;
       }
+      show('Switching connection…', 'This device can’t reach your library on this network. Trying the remote connection.', 'Checking…', true);
       reach(remote + '/api/cloud/remote/probe', { mode: 'cors', credentials: 'omit' }, 5000,
             function (r) { return r.ok; }).then(function (relayUp) {
-        if (relayUp) {
-          var u = new URL(location.pathname + location.search + location.hash, remote);
-          u.searchParams.set('kn_from', 'local');
-          u.searchParams.set('kn_hop', String(hop() + 1));
-          location.replace(u.toString());
+        if (!relayUp) {
+          show('Can’t reach your library', 'KenNook isn’t answering on this network or remotely right now. It may be restarting — this page keeps trying.', 'Retrying every few seconds…', false);
+          $('retry').hidden = false;
+          later();
           return;
         }
-        show('Can’t reach your library', 'KenNook isn’t answering on this network or remotely right now. It may be restarting — this page keeps trying.', 'Retrying every few seconds…', false);
-        $('retry').hidden = false;
-        later();
+        // The server is up (the relay probe is served by it). Re-check the LAN
+        // a few times: right after a restart it answers again within a second
+        // or two, while a real network change stays silent.
+        var left = 3;
+        (function again() {
+          setTimeout(function () {
+            checkLan().then(function (l) {
+              if (l !== 'gone') { streak = 0; firstGoneAt = 0; attempt(); return; }
+              if (--left > 0) { again(); return; }
+              var u = new URL(location.pathname + location.search + location.hash, remote);
+              u.searchParams.set('kn_from', 'local');
+              u.searchParams.set('kn_hop', String(hop() + 1));
+              location.replace(u.toString());
+            });
+          }, 2000);
+        })();
       });
     });
   }

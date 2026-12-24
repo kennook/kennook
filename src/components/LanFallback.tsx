@@ -9,13 +9,20 @@
  * as "KenNook is down". This moves the tab to `https://<vanity>` (the relay)
  * instead, but only when all of the following hold:
  *
- *   1. the heartbeat has been unreachable for a few seconds;
- *   2. the relay path answers /api/cloud/remote/probe. That needs our server
- *      up and the relay working, so during a server restart (where both paths
- *      are down) we stay on the overlay;
- *   3. the LAN still doesn't answer, re-checked right before hopping, so a
- *      server that just came back at home can't send us remote by accident;
- *   4. the net-hop loop guard allows another hop.
+ *   1. the LAN gives NO answer at all — a network error or timeout. Any HTTP
+ *      response (even a 5xx) proves we're still on the home network, so we
+ *      never hop on one;
+ *   2. that silence is sustained: at least GONE_STREAK consecutive checks
+ *      spanning MIN_GONE_MS;
+ *   3. the relay path answers /api/cloud/remote/probe. The probe is served by
+ *      our app server through the tunnel, so while the server is restarting it
+ *      fails too and we just keep waiting;
+ *   4. the LAN is STILL silent on FINAL_CHECKS more looks after the relay
+ *      answered. This is the restart safeguard: the moment the server is back,
+ *      the relay answers, but the phone's first LAN request can fail on the
+ *      connection it held to the old process. A real network change stays
+ *      silent; a restart starts answering within a second or two;
+ *   5. the net-hop loop guard allows another hop.
  *
  * Network-change signals (`online`, Network Information `change`) nudge the
  * heartbeat to re-check immediately instead of waiting out its backoff.
@@ -24,15 +31,31 @@ import { useEffect } from 'react';
 import { useConnection, useSync } from '@/lib/sync';
 import { hopAllowed, hopUrl, isLocalHost, remoteOriginFor } from '@/lib/net-hop';
 
-const GRACE_MS = 3_000;
-const RETRY_MS = 10_000;
+const GRACE_MS = 5_000;
+const CHECK_MS = 5_000;
+const GONE_STREAK = 3;
+const MIN_GONE_MS = 15_000;
+const LAN_TIMEOUT_MS = 6_000;
+const FINAL_CHECKS = 3;
+const FINAL_GAP_MS = 2_000;
 
-async function reachable(
-  url: string, init: RequestInit, ms: number, ok: (r: Response) => boolean = (r) => r.ok,
-): Promise<boolean> {
+/** 'answered' = any HTTP response (status attached); 'gone' = network error / timeout. */
+type LanCheck = { kind: 'answered'; status: number } | { kind: 'gone' };
+async function checkLan(): Promise<LanCheck> {
   try {
-    const res = await fetch(url, { cache: 'no-store', ...init, signal: AbortSignal.timeout(ms) });
-    return ok(res);
+    const res = await fetch('/api/sync/state', { cache: 'no-store', signal: AbortSignal.timeout(LAN_TIMEOUT_MS) });
+    return { kind: 'answered', status: res.status };
+  } catch {
+    return { kind: 'gone' };
+  }
+}
+
+async function relayUp(remote: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${remote}/api/cloud/remote/probe`, {
+      mode: 'cors', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5_000),
+    });
+    return res.ok;
   } catch {
     return false;
   }
@@ -60,20 +83,41 @@ export function LanFallback(): null {
     let cancelled = false;
     let timer: number | undefined;
 
+    let streak = 0;
+    let firstGoneAt = 0;
+
     const attempt = async () => {
-      if (cancelled || !hopAllowed() || !navigator.onLine) return schedule();
+      if (cancelled) return;
+      const lan = await checkLan();
+      if (cancelled) return;
+      if (lan.kind === 'answered') {
+        // Still home — the server is just restarting or slow. Never hop.
+        streak = 0; firstGoneAt = 0;
+        if (lan.status < 500) { sync.checkNow(); return; }
+        return schedule();
+      }
+      streak++;
+      if (!firstGoneAt) firstGoneAt = Date.now();
+      if (streak < GONE_STREAK || Date.now() - firstGoneAt < MIN_GONE_MS) return schedule();
+      if (!hopAllowed() || !navigator.onLine) return schedule();
       const remote = remoteOriginFor();
-      const relayUp = await reachable(`${remote}/api/cloud/remote/probe`, { mode: 'cors', credentials: 'omit' }, 5_000);
-      if (cancelled) return;
-      if (!relayUp) return schedule();
-      // Last check: is the LAN really gone (vs. the server just coming back)?
-      // (Any non-5xx answer means the server is there — same rule as the heartbeat.)
-      const lanUp = await reachable('/api/sync/state', {}, 2_500, (r) => r.status < 500);
-      if (cancelled) return;
-      if (lanUp) { sync.checkNow(); return; }
+      if (!(await relayUp(remote)) || cancelled) return schedule();
+      // The server is up (relay answered). Re-check the LAN a few times —
+      // after a restart it answers again almost immediately.
+      for (let i = 0; i < FINAL_CHECKS; i++) {
+        await new Promise((r) => window.setTimeout(r, FINAL_GAP_MS));
+        if (cancelled) return;
+        const again = await checkLan();
+        if (cancelled) return;
+        if (again.kind === 'answered') {
+          streak = 0; firstGoneAt = 0;
+          if (again.status < 500) { sync.checkNow(); return; }
+          return schedule();
+        }
+      }
       location.replace(hopUrl(remote, 'local'));
     };
-    const schedule = () => { if (!cancelled) timer = window.setTimeout(() => void attempt(), RETRY_MS); };
+    const schedule = () => { if (!cancelled) timer = window.setTimeout(() => void attempt(), CHECK_MS); };
 
     timer = window.setTimeout(() => void attempt(), GRACE_MS);
     return () => { cancelled = true; window.clearTimeout(timer); };
