@@ -155,50 +155,53 @@ export function ScreensaverAdmin() {
           </div>
 
           {/* Custom color: any hue × saturation, solved into a filter chain at
-              the same dimness as the named tints (src/lib/colorize.ts). */}
-          {custom && (
-            <div className="mt-5 pt-5 border-t border-zinc-800 flex items-center gap-6">
-              <ColorWheel
-                hue={shown.hue}
-                saturation={shown.saturation}
-                disabled={lookQuery.isLoading}
-                onChange={(hue, saturation) => setDraft({ hue, saturation })}
-                onCommit={(hue, saturation) => {
-                  setLook.mutate(
-                    { look: colorLookKey(hue, saturation) },
-                    { onSettled: () => setDraft(null) },
-                  );
+              the same dimness as the named tints (src/lib/colorize.ts). Always
+              shown; touching the wheel switches the look to the custom color. */}
+          <div className="mt-5 pt-5 border-t border-zinc-800 flex items-center gap-6">
+            <ColorWheel
+              hue={shown.hue}
+              saturation={shown.saturation}
+              showMarker={!!custom || !!draft}
+              disabled={lookQuery.isLoading}
+              onChange={(hue, saturation) => setDraft({ hue, saturation })}
+              onCommit={(hue, saturation) => {
+                setLook.mutate(
+                  { look: colorLookKey(hue, saturation) },
+                  { onSettled: () => setDraft(null) },
+                );
+              }}
+            />
+            <div className="min-w-0 flex-1 flex flex-col gap-3">
+              {/* Bigger preview: a gray ramp + color ramp through the filter,
+                  i.e. shadows → highlights as the footage will render. */}
+              <div
+                aria-hidden
+                className="h-16 rounded-md ring-1 ring-zinc-700 overflow-hidden"
+                style={{
+                  background:
+                    'linear-gradient(90deg, #000, #fff), ' +
+                    'linear-gradient(135deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7)',
+                  backgroundSize: '100% 50%, 100% 50%',
+                  backgroundPosition: 'top, bottom',
+                  backgroundRepeat: 'no-repeat',
+                  filter: lookFilter(previewLook) ?? undefined,
                 }}
               />
-              <div className="min-w-0 flex-1 flex flex-col gap-3">
-                {/* Bigger preview: a gray ramp + color ramp through the filter,
-                    i.e. shadows → highlights as the footage will render. */}
-                <div
-                  aria-hidden
-                  className="h-16 rounded-md ring-1 ring-zinc-700 overflow-hidden"
-                  style={{
-                    background:
-                      'linear-gradient(90deg, #000, #fff), ' +
-                      'linear-gradient(135deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7)',
-                    backgroundSize: '100% 50%, 100% 50%',
-                    backgroundPosition: 'top, bottom',
-                    backgroundRepeat: 'no-repeat',
-                    filter: lookFilter(previewLook) ?? undefined,
-                  }}
-                />
-                <div className="text-xs text-zinc-400 tabular-nums">
-                  Hue <span className="text-zinc-100">{shown.hue}°</span>
-                  <span className="mx-2 text-zinc-700">·</span>
-                  Saturation <span className="text-zinc-100">{shown.saturation}%</span>
-                </div>
-                <p className="text-xs text-zinc-500 leading-relaxed">
-                  Drag around the wheel to pick the hue; toward the rim for more vivid,
-                  toward the centre for subtler (centre = black &amp; white). Arrow keys
-                  fine-tune. Saved when you let go.
-                </p>
+              <div className="text-xs text-zinc-400 tabular-nums">
+                {!custom && !draft && (
+                  <span className="text-zinc-500">Pick any color on the wheel — </span>
+                )}
+                Hue <span className="text-zinc-100">{shown.hue}°</span>
+                <span className="mx-2 text-zinc-700">·</span>
+                Saturation <span className="text-zinc-100">{shown.saturation}%</span>
               </div>
+              <p className="text-xs text-zinc-500 leading-relaxed">
+                Drag around the wheel to pick the hue; toward the rim for more vivid,
+                toward the centre for subtler (centre = black &amp; white). Arrow keys
+                fine-tune. Saved when you let go; the presets above stay one click away.
+              </p>
             </div>
-          )}
+          </div>
         </div>
 
         {/* Dismissal control */}

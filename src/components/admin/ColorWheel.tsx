@@ -13,7 +13,7 @@ import { useRef } from 'react';
  * of on every pointer move.
  */
 export function ColorWheel({
-  hue, saturation, onChange, onCommit, size = 176, disabled = false,
+  hue, saturation, onChange, onCommit, size = 176, disabled = false, showMarker = true,
 }: {
   hue: number;
   saturation: number;
@@ -21,6 +21,8 @@ export function ColorWheel({
   onCommit: (hue: number, saturation: number) => void;
   size?: number;
   disabled?: boolean;
+  /** Hide the selection dot (e.g. while a named preset, not a wheel color, is active). */
+  showMarker?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
@@ -94,7 +96,7 @@ export function ColorWheel({
           ' hsl(240 90% 50%), hsl(300 90% 50%), hsl(360 90% 50%))',
       }}
     >
-      <span
+      {showMarker && <span
         aria-hidden
         className="absolute w-4 h-4 -ml-2 -mt-2 rounded-full ring-2 ring-white shadow-[0_0_0_1px_rgba(0,0,0,.6)]
                    pointer-events-none"
@@ -103,7 +105,7 @@ export function ColorWheel({
           top: size / 2 + y,
           background: `hsl(${hue} ${saturation * 0.9}% 50%)`,
         }}
-      />
+      />}
     </div>
   );
 }
