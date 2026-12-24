@@ -398,6 +398,18 @@ export function MobileApp() {
     if (playAll && selected?.kind === 'video' && !screensaverOpen) advanceVideo(selected.uuid);
   };
 
+  // Warm the most-used bookmark + tag lists as soon as results arrive, so the
+  // quick-pick wheels are populated the first time they're opened (same query
+  // keys + staleTime as the viewer's).
+  const warmLib = items[0]?.librarySlug;
+  const warmUtils = trpc.useUtils();
+  useEffect(() => {
+    if (!warmLib) return;
+    const opts = { staleTime: 5 * 60_000 };
+    void warmUtils.media.topBookmarkLabels.prefetch({ librarySlug: warmLib }, opts);
+    void warmUtils.media.topUserTags.prefetch({ librarySlug: warmLib }, opts);
+  }, [warmLib, warmUtils]);
+
   // ── Survive reloads: remember the open viewer, reopen it after a reload ──
   // Read once, before the persist effect below can overwrite it.
   const restoreRef = useRef<ViewerSnapshot | null | undefined>(undefined);

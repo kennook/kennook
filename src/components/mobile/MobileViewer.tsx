@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaItemDto } from '@/components/MediaGrid';
 import { LiteVideo } from './LiteVideo';
+import { MobileTagsSheet } from './MobileTagsSheet';
+import { trpc } from '@/lib/trpc-client';
+import { useSyncEvent } from '@/lib/sync';
 
 const CHROME_IDLE_MS = 2500;
 const SWIPE_THRESHOLD_PX = 50;
@@ -133,6 +136,49 @@ export function MobileViewer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.uuid, slideshow]);
+
+  // ── Tags (photos + videos) ────────────────────────────────────────────────
+  // Most-used lists are fetched as soon as anything is open (and cached for
+  // 5 min), so the wheels are populated by the time you reach for them. The
+  // bookmark list's key matches LiteVideo's, so this warms that one too.
+  const lib = item?.librarySlug ?? '';
+  const tUtils = trpc.useUtils();
+  const warm = { enabled: !!item, staleTime: 5 * 60_000 };
+  const topTagsQ = trpc.media.topUserTags.useQuery({ librarySlug: lib }, warm);
+  trpc.media.topBookmarkLabels.useQuery({ librarySlug: lib }, warm);
+  const itemTagsQ = trpc.media.listTags.useQuery(
+    { uuid: item?.uuid ?? '', librarySlug: lib }, { enabled: !!item },
+  );
+  useSyncEvent('item.tag.changed', (e) => {
+    if (item && e.uuid === item.uuid) void tUtils.media.listTags.invalidate({ uuid: item.uuid, librarySlug: lib });
+  });
+  // The item the sheet was opened on — tags always land there, and the sheet
+  // closes if the viewer moves on. A running slideshow pauses while it's open.
+  const [tagTarget, setTagTarget] = useState<{ uuid: string; librarySlug: string; resume: boolean } | null>(null);
+  useEffect(() => {
+    setTagTarget((t) => (t && t.uuid !== item?.uuid ? null : t));
+  }, [item?.uuid]);
+  const refreshTags = (uuid: string, librarySlug: string) => {
+    void tUtils.media.listTags.invalidate({ uuid, librarySlug });
+    void tUtils.media.topUserTags.invalidate({ librarySlug });
+  };
+  const addTagM = trpc.media.addUserTag.useMutation({
+    onSuccess: (_d, v) => refreshTags(v.uuid, v.librarySlug ?? lib),
+  });
+  const removeTagM = trpc.media.removeUserTag.useMutation({
+    onSuccess: (_d, v) => refreshTags(v.uuid, v.librarySlug ?? lib),
+  });
+  const openTags = () => {
+    if (!item) return;
+    const resume = slideshow;
+    if (slideshow) onToggleSlideshow?.();
+    setTagTarget({ uuid: item.uuid, librarySlug: item.librarySlug, resume });
+  };
+  const closeTags = () => {
+    if (tagTarget?.resume && !slideshow) onToggleSlideshow?.();
+    setTagTarget(null);
+    pulseChrome();
+  };
 
   // ── Feed-style vertical swipe ────────────────────────────────────────────
   // The stage (media + chrome) follows the finger vertically; release past a
@@ -371,6 +417,14 @@ export function MobileViewer({
                 {slideshow ? <PauseIcon /> : <PlayIcon />}
               </button>
             )}
+            <button
+              onClick={openTags}
+              aria-label="Tags"
+              className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
+                         text-zinc-100 flex items-center justify-center text-2xl font-semibold"
+            >
+              <span aria-hidden>#</span>
+            </button>
             {item.kind === 'photo' && onRotate && (
               <button
                 onClick={() => {
@@ -473,6 +527,21 @@ export function MobileViewer({
           </div>
         ))}
       </div>
+      {tagTarget && (
+        <MobileTagsSheet
+          kind={item.kind === 'video' ? 'video' : 'photo'}
+          labels={(topTagsQ.data ?? []).filter(
+            (n) => !(itemTagsQ.data ?? []).some((t) => t.mine && t.source === 'user' && t.name === n))}
+          labelsLoading={topTagsQ.data === undefined && !topTagsQ.isError}
+          tags={itemTagsQ.data ?? []}
+          onAdd={(name) => {
+            addTagM.mutate({ uuid: tagTarget.uuid, librarySlug: tagTarget.librarySlug, name });
+            closeTags();
+          }}
+          onRemove={(name) => removeTagM.mutate({ uuid: tagTarget.uuid, librarySlug: tagTarget.librarySlug, name })}
+          onClose={closeTags}
+        />
+      )}
     </div>
   );
 }

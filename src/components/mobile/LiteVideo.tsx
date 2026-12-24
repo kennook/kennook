@@ -146,8 +146,10 @@ export function LiteVideo({
   // ── Bookmarks / climax editing (the marks sheet) ──
   // `marksAt` = the moment captured when the sheet opened (null = closed).
   const [marksAt, setMarksAt] = useState<number | null>(null);
+  // Always on + cached (MobileViewer warms the same key the moment anything
+  // opens), so the wheel is populated before the 🔖 tap.
   const topLabelsQ = trpc.media.topBookmarkLabels.useQuery(
-    { librarySlug }, { enabled: marksAt != null },
+    { librarySlug }, { staleTime: 5 * 60_000 },
   );
   const refreshBookmarks = () => {
     void utils.media.listBookmarks.invalidate(ident);
@@ -446,6 +448,7 @@ export function LiteVideo({
         <MobileMarksSheet
           atMs={marksAt}
           labels={topLabelsQ.data ?? []}
+          labelsLoading={topLabelsQ.data === undefined && !topLabelsQ.isError}
           bookmarks={bookmarksQ.data?.bookmarks ?? []}
           climaxMs={climaxMs}
           onAdd={(label) => {
