@@ -7,11 +7,15 @@ import {
   setVideoProgress,
 } from '@/lib/video-progress';
 import { serverReachable } from '@/lib/server-reachable';
+import { useSync, useSyncEvent } from '@/lib/sync';
+import { readAudioOwner, writeAudioOwner } from '@/lib/audio-owner';
+import { trpc } from '@/lib/trpc-client';
 
 const PROGRESS_SAVE_THROTTLE_MS = 2000;
 const RESUME_MIN_S = 2;
 const RESUME_TAIL_S = 5;
 const SKIP_S = 10;
+const LONG_PRESS_MS = 550;
 
 type IOSVideo = HTMLVideoElement & {
   webkitEnterFullscreen?: () => void;
@@ -35,9 +39,19 @@ type IOSVideo = HTMLVideoElement & {
  *
  * Progress memory uses the same `<slug>:<uuid>` key as desktop, so resume
  * positions are shared cross-device.
+ *
+ * Shared cross-device behaviour, same rules as the desktop VideoPlayer /
+ * MediaViewer:
+ *   - solo audio: starts muted unless this tab is the audio owner; unmuting
+ *     broadcasts `audio.unmuted` (everyone else mutes), and receiving it mutes us
+ *   - climax: ★ jumps to your climax mark (→ first bookmark → trim start);
+ *     long-press ★ makes every open viewer jump (`climax.jump`), and a jump
+ *     broadcast from another screen seeks this one
  */
 export function LiteVideo({
   src,
+  uuid,
+  librarySlug,
   progressKey,
   onError,
   suspended = false,
@@ -51,6 +65,8 @@ export function LiteVideo({
   onEnded,
 }: {
   src: string;
+  uuid: string;
+  librarySlug: string;
   progressKey: string;
   /** Fired once per src when playback fails (feeds the cross-user auto-exclude). */
   onError?: () => void;
@@ -74,7 +90,80 @@ export function LiteVideo({
   const lastSaveRef = useRef(0);
   const errorReportedRef = useRef(false);
   const [paused, setPaused] = useState(true);
-  const [muted, setMuted] = useState(false);
+  // Solo audio: only the audio owner starts with sound (see audio-owner.ts).
+  const [muted, setMuted] = useState(() => !readAudioOwner());
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const sync = useSync();
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const flash = (msg: string) => {
+    setNotice(msg);
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 1600);
+  };
+  useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
+
+  const applyMute = (next: boolean) => {
+    const v = ref.current;
+    if (v) v.muted = next;
+    setMuted(next);
+    writeAudioOwner(!next);
+    if (!next) sync.publish({ type: 'audio.unmuted' });
+  };
+  // Another window/device took the sound → mute here.
+  useSyncEvent('audio.unmuted', () => {
+    if (mutedRef.current) return;
+    const v = ref.current;
+    if (v) v.muted = true;
+    setMuted(true);
+    writeAudioOwner(false);
+    flash('Muted: sound moved to another screen');
+  });
+
+  // ── Climax (per-user mark; same fallback chain as desktop) ──
+  const utils = trpc.useUtils();
+  const ident = { uuid, librarySlug };
+  const climaxQ = trpc.media.getClimax.useQuery(ident);
+  const bookmarksQ = trpc.media.listBookmarks.useQuery(ident);
+  const trimQ = trpc.media.getTrim.useQuery(ident);
+  const climaxMs = climaxQ.data?.timestampMs ?? null;
+  const jumpTargetMs = climaxMs
+    ?? bookmarksQ.data?.bookmarks?.[0]?.timestampMs
+    ?? trimQ.data?.startMs
+    ?? null;
+  useSyncEvent('item.climax.changed', (e) => {
+    if (e.uuid === uuid) void utils.media.getClimax.invalidate(ident);
+  });
+  const jumpToClimax = () => {
+    const v = ref.current;
+    if (!v || jumpTargetMs == null) return false;
+    v.currentTime = jumpTargetMs / 1000;
+    setCurrent(v.currentTime);
+    if (!suspended) v.play().catch(() => {});
+    return true;
+  };
+  useSyncEvent('climax.jump', () => {
+    if (jumpToClimax()) flash('Jumped to climax');
+  });
+  const longPressRef = useRef<{ timer?: number; fired: boolean }>({ fired: false });
+  const climaxPressStart = () => {
+    longPressRef.current.fired = false;
+    window.clearTimeout(longPressRef.current.timer);
+    longPressRef.current.timer = window.setTimeout(() => {
+      longPressRef.current.fired = true;
+      jumpToClimax(); // no self-echo → jump here too
+      sync.publish({ type: 'climax.jump' });
+      flash('All screens: jump to climax');
+      onActivity();
+    }, LONG_PRESS_MS);
+  };
+  const climaxPressEnd = () => window.clearTimeout(longPressRef.current.timer);
+  const climaxClick = () => {
+    if (longPressRef.current.fired) { longPressRef.current.fired = false; return; }
+    jumpToClimax();
+    onActivity();
+  };
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
@@ -86,7 +175,7 @@ export function LiteVideo({
     setCurrent(0); setDuration(0); setBuffered(0); setScrub(null);
     setOutage(false);
     outageRef.current = null;
-  }, [src]);
+  }, [src, sync]);
 
   // Server outage vs. broken file (same approach as the desktop VideoPlayer).
   // A server restart mid-play surfaces as a media `error`. If the server isn't
@@ -145,13 +234,17 @@ export function LiteVideo({
   useEffect(() => {
     const v = ref.current;
     if (!v) return;
-    v.play().catch((err: unknown) => {
+    v.muted = mutedRef.current;
+    v.play().then(() => {
+      // Starting with sound as the audio owner → claim it (others mute).
+      if (!v.muted) sync.publish({ type: 'audio.unmuted' });
+    }).catch((err: unknown) => {
       if ((err as { name?: string })?.name !== 'NotAllowedError') return;
       v.muted = true;
-      setMuted(true);
+      setMuted(true); // keep the owner intent; a later open can try again
       v.play().catch(() => { /* stays paused; the play button works */ });
     });
-  }, [src]);
+  }, [src, sync]);
 
   // Screensaver: leave native fullscreen (it would hide the overlay), pause,
   // and remember whether we were playing so dismissing it picks back up.
@@ -190,10 +283,8 @@ export function LiteVideo({
   };
 
   const toggleMute = () => {
-    const v = ref.current;
-    if (!v) return;
-    v.muted = !v.muted;
-    setMuted(v.muted);
+    if (!ref.current) return;
+    applyMute(!mutedRef.current);
     onActivity();
   };
 
@@ -288,6 +379,15 @@ export function LiteVideo({
         }}
       />
 
+      {notice && (
+        <div className="absolute top-[max(env(safe-area-inset-top),0.75rem)] mt-16 inset-x-0 z-20
+                        flex justify-center pointer-events-none">
+          <div className="rounded-full bg-black/70 backdrop-blur px-4 py-2 text-xs font-medium text-zinc-100">
+            {notice}
+          </div>
+        </div>
+      )}
+
       {/* Centre play/pause — big target, shown with the chrome or when paused. */}
       <div className={`absolute inset-0 z-[5] flex items-center justify-center pointer-events-none ${fade}`}>
         <div className="flex items-center gap-8 pointer-events-auto" {...swallow}>
@@ -322,6 +422,12 @@ export function LiteVideo({
             <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: pct(buffered) }} />
             <div className="absolute inset-y-0 left-0 bg-white" style={{ width: pct(shown) }} />
           </div>
+          {climaxMs != null && duration > 0 && (
+            <div
+              className="absolute w-1 h-3 -ml-0.5 rounded-sm bg-amber-400 pointer-events-none"
+              style={{ left: pct(Math.min(duration, climaxMs / 1000)) }}
+            />
+          )}
           <div
             className="absolute w-3.5 h-3.5 -ml-[7px] rounded-full bg-white shadow pointer-events-none"
             style={{ left: pct(shown) }}
@@ -360,6 +466,22 @@ export function LiteVideo({
             >
               <PlayAllIcon />
               Play all
+            </button>
+          )}
+          {jumpTargetMs != null && (
+            <button
+              onClick={climaxClick}
+              onPointerDown={climaxPressStart}
+              onPointerUp={climaxPressEnd}
+              onPointerLeave={climaxPressEnd}
+              onPointerCancel={climaxPressEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-label="Jump to climax (hold: all screens)"
+              title="Jump to climax · hold to make every screen jump"
+              className="w-11 h-11 flex items-center justify-center rounded-full text-amber-300
+                         active:bg-white/10 select-none [-webkit-touch-callout:none]"
+            >
+              <StarIcon />
             </button>
           )}
           <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute}>
@@ -467,6 +589,14 @@ function MutedIcon() {
          strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" />
       <path d="M10.5 6l4 4M14.5 6l-4 4" />
+    </svg>
+  );
+}
+
+function StarIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.85L12 16.9l-5.25 2.75 1-5.85L3.5 9.7l5.9-.9L12 3.5Z" />
     </svg>
   );
 }

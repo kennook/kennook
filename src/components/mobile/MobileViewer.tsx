@@ -203,6 +203,8 @@ export function MobileViewer({
           // element's user-gesture playback permission (sound stays on).
           key="video"
           src={item.mediaUrl}
+          uuid={item.uuid}
+          librarySlug={item.librarySlug}
           progressKey={`${item.librarySlug}:${item.uuid}`}
           onError={onPlaybackFailure ? () => onPlaybackFailure(item) : undefined}
           suspended={suspended}
