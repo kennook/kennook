@@ -13,7 +13,15 @@
 import { trpc } from '@/lib/trpc-client';
 import { ScreensaverLockSettings } from './ScreensaverLockSettings';
 import { CustomScreensaversCard } from './CustomScreensaversCard';
-import { SCREENSAVER_LOOKS, DEFAULT_SCREENSAVER_LOOK, lookFilter } from '@/lib/screensaver-looks';
+import { useState } from 'react';
+import {
+  SCREENSAVER_LOOKS, DEFAULT_SCREENSAVER_LOOK, lookFilter, colorLookKey, parseColorLook,
+} from '@/lib/screensaver-looks';
+import { ColorWheel } from './ColorWheel';
+
+/** Select value standing for "a custom color from the wheel". */
+const CUSTOM = '__custom';
+const DEFAULT_CUSTOM = { hue: 200, saturation: 70 };
 
 export function ScreensaverAdmin() {
   const utils = trpc.useUtils();
@@ -23,6 +31,11 @@ export function ScreensaverAdmin() {
 
   const lookQuery = trpc.config.screensaverLook.useQuery();
   const currentLook = lookQuery.data?.look ?? DEFAULT_SCREENSAVER_LOOK;
+  const custom = parseColorLook(currentLook);
+  // While dragging the wheel: the color being previewed, not yet saved.
+  const [draft, setDraft] = useState<{ hue: number; saturation: number } | null>(null);
+  const shown = draft ?? custom ?? DEFAULT_CUSTOM;
+  const previewLook = draft ? colorLookKey(draft.hue, draft.saturation) : currentLook;
 
   const set = trpc.config.set.useMutation({
     onMutate: async ({ key, value }) => {
@@ -99,14 +112,18 @@ export function ScreensaverAdmin() {
                   style={{
                     background:
                       'linear-gradient(135deg, #ef4444 0%, #f59e0b 25%, #22c55e 50%, #3b82f6 75%, #a855f7 100%)',
-                    filter: lookFilter(currentLook) ?? undefined,
+                    filter: lookFilter(previewLook) ?? undefined,
                   }}
                 />
               </div>
               <select
-                value={currentLook}
+                value={custom ? CUSTOM : currentLook}
                 disabled={setLook.isPending || lookQuery.isLoading}
-                onChange={(e) => setLook.mutate({ look: e.target.value })}
+                onChange={(e) => setLook.mutate({
+                  look: e.target.value === CUSTOM
+                    ? colorLookKey(DEFAULT_CUSTOM.hue, DEFAULT_CUSTOM.saturation)
+                    : e.target.value,
+                })}
                 aria-label="Screensaver look"
                 className="bg-zinc-900 border border-zinc-700 rounded-md px-3 py-2 text-sm text-zinc-100
                            outline-none focus:border-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -130,9 +147,58 @@ export function ScreensaverAdmin() {
                     ))
                   ),
                 )}
+                <optgroup label="Custom">
+                  <option value={CUSTOM}>Custom color (wheel)…</option>
+                </optgroup>
               </select>
             </div>
           </div>
+
+          {/* Custom color: any hue × saturation, solved into a filter chain at
+              the same dimness as the named tints (src/lib/colorize.ts). */}
+          {custom && (
+            <div className="mt-5 pt-5 border-t border-zinc-800 flex items-center gap-6">
+              <ColorWheel
+                hue={shown.hue}
+                saturation={shown.saturation}
+                disabled={lookQuery.isLoading}
+                onChange={(hue, saturation) => setDraft({ hue, saturation })}
+                onCommit={(hue, saturation) => {
+                  setLook.mutate(
+                    { look: colorLookKey(hue, saturation) },
+                    { onSettled: () => setDraft(null) },
+                  );
+                }}
+              />
+              <div className="min-w-0 flex-1 flex flex-col gap-3">
+                {/* Bigger preview: a gray ramp + color ramp through the filter,
+                    i.e. shadows → highlights as the footage will render. */}
+                <div
+                  aria-hidden
+                  className="h-16 rounded-md ring-1 ring-zinc-700 overflow-hidden"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #000, #fff), ' +
+                      'linear-gradient(135deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7)',
+                    backgroundSize: '100% 50%, 100% 50%',
+                    backgroundPosition: 'top, bottom',
+                    backgroundRepeat: 'no-repeat',
+                    filter: lookFilter(previewLook) ?? undefined,
+                  }}
+                />
+                <div className="text-xs text-zinc-400 tabular-nums">
+                  Hue <span className="text-zinc-100">{shown.hue}°</span>
+                  <span className="mx-2 text-zinc-700">·</span>
+                  Saturation <span className="text-zinc-100">{shown.saturation}%</span>
+                </div>
+                <p className="text-xs text-zinc-500 leading-relaxed">
+                  Drag around the wheel to pick the hue; toward the rim for more vivid,
+                  toward the centre for subtler (centre = black &amp; white). Arrow keys
+                  fine-tune. Saved when you let go.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Dismissal control */}

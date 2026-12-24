@@ -15,6 +15,11 @@
  * color, blur softens detail.
  */
 
+import { colorizeFilter, parseColorLook } from './colorize';
+
+/** A custom color from the wheel: `color:<hue 0–359>:<saturation 0–100>`. */
+export { colorLookKey, parseColorLook } from './colorize';
+
 export interface ScreensaverLook {
   key: string;
   label: string;
@@ -89,11 +94,13 @@ export const SCREENSAVER_LOOK_KEYS: readonly string[] = SCREENSAVER_LOOKS.map((l
 const LOOK_BY_KEY = new Map(SCREENSAVER_LOOKS.map((l) => [l.key, l]));
 
 export function isScreensaverLook(key: string): boolean {
-  return LOOK_BY_KEY.has(key);
+  return LOOK_BY_KEY.has(key) || parseColorLook(key) !== null;
 }
 
 /** The CSS `filter` for a look key, or null (no filter) for `off` / unknown. */
 export function lookFilter(key: string | null | undefined): string | null {
   if (!key) return null;
+  const custom = parseColorLook(key);
+  if (custom) return colorizeFilter(custom.hue, custom.saturation);
   return LOOK_BY_KEY.get(key)?.filter ?? null;
 }
