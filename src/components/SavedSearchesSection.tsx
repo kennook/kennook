@@ -153,7 +153,10 @@ export function SavedSearchesSection() {
   // Restore: reset ALL saveable keys (so filters not in the saved search are
   // cleared), then overlay the saved ones, and drop view-mode context.
   // A saved `shuffle: true` becomes a fresh seed, so each apply reshuffles.
-  const apply = (uuid: string, search: Record<string, unknown>) => {
+  // `play` also starts the slideshow: `item: 'first'` names no real item, so the
+  // home page's slideshow re-anchor jumps to the first result once it loads
+  // (same path the /play/<slug> link takes).
+  const apply = (uuid: string, search: Record<string, unknown>, play = false) => {
     setLastApplied(uuid);
     const { shuffle, ...rest } = search;
     url.set({
@@ -163,6 +166,7 @@ export function SavedSearchesSection() {
       similar: null, playlist: null, person: null,
       ...(rest as Partial<PageState>),
       ...(shuffle ? { shuffle: Math.floor(Math.random() * 2_000_000_000) } : {}),
+      ...(play ? { item: 'first', view: 'slideshow' as const } : {}),
     });
   };
 
@@ -305,6 +309,15 @@ export function SavedSearchesSection() {
                 <span className="truncate">{s.name}</span>
                 {modified && <span className="shrink-0 text-[10px] text-amber-400/80">modified</span>}
               </button>
+              <button
+                onClick={() => apply(s.uuid, s.search, true)}
+                title={s.slug ? `Play slideshow · /play/${s.slug}` : 'Play slideshow'}
+                aria-label="Play this saved search as a slideshow"
+                className="opacity-0 group-hover:opacity-100 text-zinc-600 hover:text-emerald-300
+                           shrink-0 transition"
+              >
+                <PlayIcon />
+              </button>
               {s.slug && (
                 <button
                   onClick={() => copyLink(s)}
@@ -365,6 +378,14 @@ function UpdateIcon() {
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5H10.5" />
+    </svg>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+      <path d="M4.5 2.8v10.4a.5.5 0 0 0 .77.42l8-5.2a.5.5 0 0 0 0-.84l-8-5.2a.5.5 0 0 0-.77.42z" />
     </svg>
   );
 }
