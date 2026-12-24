@@ -117,26 +117,36 @@ export function SavedSearchesSection() {
     });
   };
 
-  // Hidden unless there's something to show (saved searches) or something to do
-  // (a current search/filter set worth saving). Saving is discoverable via the
-  // "save current" affordance rather than a permanent hint.
-  const isEmpty = !list.data || list.data.length === 0;
-  if (isEmpty && !hasSaveableState && !saving) return null;
+  // Always shown, so saving is discoverable even before the first search
+  // exists (it used to hide itself when empty with no filters set, which left
+  // no hint that saving was possible at all). "save current" stays visible but
+  // disabled until there's a search/filter/sort worth saving.
+  const isEmpty = !!list.data && list.data.length === 0;
 
   return (
     <section className="mb-5">
       <h3 className="text-[10px] uppercase tracking-wider text-zinc-500 px-3 mb-1.5
                      flex items-center justify-between">
         <span>Saved searches</span>
-        {hasSaveableState && !saving && (
+        {!saving && (
           <button
             onClick={() => setSaving(true)}
-            className="text-zinc-500 hover:text-zinc-300 normal-case tracking-normal text-xs lowercase"
+            disabled={!hasSaveableState}
+            title={hasSaveableState ? 'Save the current search and filters' : 'Search or set a filter first, then save it'}
+            className="text-zinc-500 hover:text-zinc-300 normal-case tracking-normal text-xs lowercase
+                       disabled:opacity-40 disabled:hover:text-zinc-500 disabled:cursor-default"
           >
             save current
           </button>
         )}
       </h3>
+      {isEmpty && !saving && (
+        <p className="px-3 text-xs text-zinc-600 leading-relaxed">
+          {hasSaveableState
+            ? 'Save this search to come back to it (and get a /s/ and /play/ link).'
+            : 'Search, filter or sort, then “save current” to keep it here.'}
+        </p>
+      )}
 
       {saving && (
         <form
