@@ -9,50 +9,11 @@
 
 import { useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
-import { usePageState, type PageState } from '@/lib/url-state';
+import { usePageState } from '@/lib/url-state';
+import {
+  applySearchPatch, canonicalSearch, searchPayloadOf, type SearchPayload,
+} from '@/lib/saved-search-client';
 import { slugify } from '@/lib/slugify';
-
-// The saveable subset — mirrors the server's `savedSearchPayload` schema.
-interface SearchPayload {
-  query?: string;
-  kind?: string | null;
-  orientation?: string | null;
-  quality?: string | null;
-  cameraMake?: string | null;
-  storage?: number | null;
-  year?: number | null;
-  tags?: string[];
-  mentioned?: string[];
-  minLikes?: number | null;
-  likesBy?: string | null;
-  watched?: string | null;
-  sensitive?: string | null;
-  sort?: string | null;
-  /** Shuffled (on/off — applying deals a fresh seed, see `apply`). */
-  shuffle?: boolean;
-}
-
-// Order used both to compare and to serialize, so two equal searches produce an
-// identical string regardless of key order. Array values (tags/mentioned) keep
-// their order — `apply` restores them verbatim, so a match is exact.
-const PAYLOAD_FIELDS = [
-  'query', 'kind', 'orientation', 'quality', 'cameraMake', 'storage', 'year',
-  'tags', 'mentioned', 'minLikes', 'likesBy', 'watched', 'sensitive', 'sort', 'shuffle',
-] as const;
-
-/** Canonical string for a search payload — only meaningful (non-empty) keys, in
- *  a fixed order — so the current filter state and a stored search can be
- *  compared for "is this the one that's applied right now?". */
-function canonicalSearch(src: Record<string, unknown>): string {
-  const out: Record<string, unknown> = {};
-  for (const k of PAYLOAD_FIELDS) {
-    const v = src[k];
-    if (v == null || v === '') continue;
-    if (Array.isArray(v)) { if (v.length) out[k] = v; continue; }
-    out[k] = v;
-  }
-  return JSON.stringify(out, PAYLOAD_FIELDS as unknown as string[]);
-}
 
 export function SavedSearchesSection() {
   const url = usePageState();
@@ -115,25 +76,9 @@ export function SavedSearchesSection() {
   };
 
   // Current search → the saveable payload (only non-empty keys).
-  const payload = useMemo<SearchPayload>(() => {
-    const p: SearchPayload = {};
-    if (url.query) p.query = url.query;
-    if (url.kind != null) p.kind = url.kind;
-    if (url.orientation != null) p.orientation = url.orientation;
-    if (url.quality != null) p.quality = url.quality;
-    if (url.cameraMake != null) p.cameraMake = url.cameraMake;
-    if (url.storage != null) p.storage = url.storage;
-    if (url.year != null) p.year = url.year;
-    if (url.tags.length) p.tags = url.tags;
-    if (url.mentioned.length) p.mentioned = url.mentioned;
-    if (url.minLikes != null) p.minLikes = url.minLikes;
-    if (url.minLikes != null && url.likesBy != null) p.likesBy = url.likesBy;
-    if (url.watched != null) p.watched = url.watched;
-    if (url.sensitive != null) p.sensitive = url.sensitive;
-    if (url.sort != null) p.sort = url.sort;
-    if (url.shuffle != null) p.shuffle = true;
-    return p;
-  }, [
+  // Keyed on the saveable fields only (url's identity changes every render).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const payload = useMemo<SearchPayload>(() => searchPayloadOf(url), [
     url.query, url.kind, url.orientation, url.quality, url.cameraMake, url.storage,
     url.year, url.tags, url.mentioned, url.minLikes, url.likesBy, url.watched, url.sensitive, url.sort,
     url.shuffle,
@@ -150,22 +95,14 @@ export function SavedSearchesSection() {
     [payload, hasSaveableState],
   );
 
-  // Restore: reset ALL saveable keys (so filters not in the saved search are
-  // cleared), then overlay the saved ones, and drop view-mode context.
-  // A saved `shuffle: true` becomes a fresh seed, so each apply reshuffles.
+  // Apply a saved search (shared rule: src/lib/saved-search-client.ts).
   // `play` also starts the slideshow: `item: 'first'` names no real item, so the
   // home page's slideshow re-anchor jumps to the first result once it loads
   // (same path the /play/<slug> link takes).
   const apply = (uuid: string, search: Record<string, unknown>, play = false) => {
     setLastApplied(uuid);
-    const { shuffle, ...rest } = search;
     url.set({
-      query: '', kind: null, orientation: null, quality: null, cameraMake: null,
-      storage: null, year: null, tags: [], mentioned: [], minLikes: null, likesBy: null,
-      watched: null, sensitive: null, sort: null, shuffle: null, shuffleAnchor: null,
-      similar: null, playlist: null, person: null,
-      ...(rest as Partial<PageState>),
-      ...(shuffle ? { shuffle: Math.floor(Math.random() * 2_000_000_000) } : {}),
+      ...applySearchPatch(search),
       ...(play ? { item: 'first', view: 'slideshow' as const } : {}),
     });
   };

@@ -13,6 +13,8 @@ import { MobileViewer } from './MobileViewer';
 import { MobileFilterSheet } from './MobileFilterSheet';
 import { MobileAccountButton } from './MobileAccountSheet';
 import { InstallHint } from './InstallHint';
+import { MobileSavedSearches } from './MobileSavedSearches';
+import { applySearchPatch, canonicalSearch, searchPayloadOf } from '@/lib/saved-search-client';
 import { markMobileSurface } from '@/lib/surface';
 
 const PAGE_SIZE = 60;
@@ -26,7 +28,7 @@ const SLIDESHOW_MAX_MS = 60000;
 /** Rungs (seconds) the mobile −/+ dwell buttons step through. */
 const SLIDESHOW_LADDER_S = [2, 3, 4, 5, 6, 8, 10, 20, 30, 40, 50, 60] as const;
 
-type Tab = 'library' | 'playlists' | 'people';
+type Tab = 'library' | 'playlists' | 'people' | 'saved';
 
 /**
  * Index of the next/previous PHOTO from `from` in direction `dir` (+1 forward,
@@ -420,6 +422,31 @@ export function MobileApp() {
     if (t === 'library') url.set({ playlist: null });
   };
 
+  // Saved searches: apply → back to the Library tab. ▶ also starts the
+  // slideshow, but only once the NEW results are in: we wait until the URL
+  // reflects the applied search and its query has finished fetching, so we
+  // don't start from the previous result set still on screen.
+  // State, not a ref: applying the search that's already on screen changes no
+  // URL, so the effect must still re-run off this.
+  const [pendingPlay, setPendingPlay] = useState<string | null>(null);
+  const applySaved = (search: Record<string, unknown>, play: boolean) => {
+    url.set(applySearchPatch(search));
+    setTab('library');
+    setSelectedUuid(null);
+    setSlideshow(false);
+    setPendingPlay(play ? canonicalSearch(search) : null);
+  };
+  const currentSearchKey = canonicalSearch(searchPayloadOf(url) as Record<string, unknown>);
+  const activeFetching = active.isFetching;
+  useEffect(() => {
+    if (pendingPlay == null || pendingPlay !== currentSearchKey || activeFetching) return;
+    setPendingPlay(null);
+    const first = items.findIndex((i) => i.kind === 'photo');
+    if (first < 0) return; // nothing to show as a slideshow
+    setSelectedUuid(items[first].uuid);
+    setSlideshow(true);
+  }, [pendingPlay, currentSearchKey, activeFetching, items]);
+
   const showBackButton = inPlaylist;
 
   return (
@@ -516,6 +543,8 @@ export function MobileApp() {
             loading={playlists.isLoading}
             onSelect={onSelectPlaylist}
           />
+        ) : tab === 'saved' ? (
+          <MobileSavedSearches onApply={applySaved} />
         ) : tab === 'people' ? (
           <PeopleList
             people={people.data ?? []}
@@ -575,6 +604,12 @@ export function MobileApp() {
           active={tab === 'playlists'}
           onClick={() => onTabChange('playlists')}
           icon={<PlaylistIcon />}
+        />
+        <TabButton
+          label="Saved"
+          active={tab === 'saved'}
+          onClick={() => onTabChange('saved')}
+          icon={<BookmarkIcon />}
         />
       </nav>
 
@@ -1014,6 +1049,15 @@ function LibraryIcon() {
     </svg>
   );
 }
+function BookmarkIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+         strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.5L5 21V4.5a1 1 0 0 1 1-1z" />
+    </svg>
+  );
+}
+
 function PlaylistIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
