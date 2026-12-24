@@ -12,6 +12,8 @@ import { SyncProvider, SESSION_ID } from '@/lib/sync';
 import { ViewedBackfill } from '@/components/ViewedBackfill';
 import { ReloadPrompt } from '@/components/ReloadPrompt';
 import { LanFallback } from '@/components/LanFallback';
+import { LastPlace } from '@/components/LastPlace';
+import { Suspense } from 'react';
 import { ConnectionGuard, AppErrorBoundary } from '@/components/ConnectionGuard';
 import { ScreensaverShroud } from '@/components/ScreensaverShroud';
 
@@ -74,6 +76,8 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
               <ConnectionGuard />
               {/* local. page lost the LAN → hop to the relay (see LanFallback). */}
               <LanFallback />
+              {/* Installed app: restore the last filters/search on launch. */}
+              <Suspense fallback={null}><LastPlace /></Suspense>
               <AppErrorBoundary>
                 <ScreensaverShroud>{children}</ScreensaverShroud>
               </AppErrorBoundary>
