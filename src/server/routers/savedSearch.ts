@@ -51,6 +51,9 @@ const savedSearchPayload = z.object({
   watched: z.string().nullable().optional(),
   sensitive: z.string().nullable().optional(),
   sort: z.string().nullable().optional(),
+  /** Shuffled order. Stored as on/off, not the seed: applying the search
+   *  deals a fresh shuffle each time. */
+  shuffle: z.boolean().optional(),
 }).strict();
 
 interface SavedSearchRow {

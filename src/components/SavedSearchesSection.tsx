@@ -28,6 +28,8 @@ interface SearchPayload {
   watched?: string | null;
   sensitive?: string | null;
   sort?: string | null;
+  /** Shuffled (on/off — applying deals a fresh seed, see `apply`). */
+  shuffle?: boolean;
 }
 
 // Order used both to compare and to serialize, so two equal searches produce an
@@ -35,7 +37,7 @@ interface SearchPayload {
 // their order — `apply` restores them verbatim, so a match is exact.
 const PAYLOAD_FIELDS = [
   'query', 'kind', 'orientation', 'quality', 'cameraMake', 'storage', 'year',
-  'tags', 'mentioned', 'minLikes', 'likesBy', 'watched', 'sensitive', 'sort',
+  'tags', 'mentioned', 'minLikes', 'likesBy', 'watched', 'sensitive', 'sort', 'shuffle',
 ] as const;
 
 /** Canonical string for a search payload — only meaningful (non-empty) keys, in
@@ -129,10 +131,12 @@ export function SavedSearchesSection() {
     if (url.watched != null) p.watched = url.watched;
     if (url.sensitive != null) p.sensitive = url.sensitive;
     if (url.sort != null) p.sort = url.sort;
+    if (url.shuffle != null) p.shuffle = true;
     return p;
   }, [
     url.query, url.kind, url.orientation, url.quality, url.cameraMake, url.storage,
     url.year, url.tags, url.mentioned, url.minLikes, url.likesBy, url.watched, url.sensitive, url.sort,
+    url.shuffle,
   ]);
 
   const hasSaveableState = Object.keys(payload).length > 0;
@@ -148,14 +152,17 @@ export function SavedSearchesSection() {
 
   // Restore: reset ALL saveable keys (so filters not in the saved search are
   // cleared), then overlay the saved ones, and drop view-mode context.
+  // A saved `shuffle: true` becomes a fresh seed, so each apply reshuffles.
   const apply = (uuid: string, search: Record<string, unknown>) => {
     setLastApplied(uuid);
+    const { shuffle, ...rest } = search;
     url.set({
       query: '', kind: null, orientation: null, quality: null, cameraMake: null,
       storage: null, year: null, tags: [], mentioned: [], minLikes: null, likesBy: null,
-      watched: null, sensitive: null, sort: null,
+      watched: null, sensitive: null, sort: null, shuffle: null, shuffleAnchor: null,
       similar: null, playlist: null, person: null,
-      ...(search as Partial<PageState>),
+      ...(rest as Partial<PageState>),
+      ...(shuffle ? { shuffle: Math.floor(Math.random() * 2_000_000_000) } : {}),
     });
   };
 
