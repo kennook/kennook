@@ -26,6 +26,7 @@ export interface ScreensaverLook {
 
 const CLASSIC = 'Classic';
 const TINT = 'Colorize (grayscale → tint)';
+const VIVID = 'Colorize — vivid';
 
 /*
  * The "Colorize" set uses the proper colorize pipeline instead of layering a
@@ -38,6 +39,16 @@ const TINT = 'Colorize (grayscale → tint)';
  * colors the source already had (so each clip came out differently).
  *
  * To retint: θ ≈ targetHue − 40. To brighten/dim: the brightness() term.
+ *
+ * The "vivid" set is the same pipeline pushed to ~90% saturation, with two
+ * changes. brightness() moves BEFORE sepia, so highlights no longer clip and
+ * wash out to beige. And saturate()/brightness() are tuned per hue, because
+ * CSS hue-rotate is a linear approximation that gives some hues far less chroma
+ * than others: gold/teal/green saturate at ~3.5–4×, while blue/pink/purple need
+ * 6–8×. The values were fitted numerically against the spec's filter matrices
+ * so each preset reads about equally saturated and about as dim as its
+ * standard counterpart. Purple and pink highlights drift toward magenta,
+ * because the hue-rotate matrix pulls them that way.
  */
 export const SCREENSAVER_LOOKS: readonly ScreensaverLook[] = [
   { key: 'soften', label: 'Soften (default)', filter: 'brightness(0.2) contrast(1) saturate(0.8) blur(4px)', group: CLASSIC },
@@ -59,6 +70,15 @@ export const SCREENSAVER_LOOKS: readonly ScreensaverLook[] = [
   { key: 'tint-cool', label: 'Cool — icy blue', filter: 'grayscale(1) sepia(1) hue-rotate(175deg) saturate(2.1) brightness(0.56) contrast(1.05)', group: TINT },
   { key: 'tint-teal', label: 'Teal — cyan', filter: 'grayscale(1) sepia(1) hue-rotate(148deg) saturate(1.9) brightness(0.58) contrast(1.05)', group: TINT },
   { key: 'tint-emerald', label: 'Emerald — green', filter: 'grayscale(1) sepia(1) hue-rotate(102deg) saturate(1.7) brightness(0.58) contrast(1.05)', group: TINT },
+
+  // Vivid colorize — same hues, ~90% saturation (see note above).
+  { key: 'vivid-gold', label: 'Gold — vivid', filter: 'grayscale(1) brightness(0.62) sepia(1) hue-rotate(2deg) saturate(3.7) contrast(1.05)', group: VIVID },
+  { key: 'vivid-rose', label: 'Rose — vivid', filter: 'grayscale(1) brightness(0.6) sepia(1) hue-rotate(-32deg) saturate(6) contrast(1.05)', group: VIVID },
+  { key: 'vivid-magenta', label: 'Magenta — vivid', filter: 'grayscale(1) brightness(0.6) sepia(1) hue-rotate(285deg) saturate(6.3) contrast(1.05)', group: VIVID },
+  { key: 'vivid-violet', label: 'Violet — vivid', filter: 'grayscale(1) brightness(0.56) sepia(1) hue-rotate(235deg) saturate(7.8) contrast(1.05)', group: VIVID },
+  { key: 'vivid-cool', label: 'Blue — vivid', filter: 'grayscale(1) brightness(0.56) sepia(1) hue-rotate(175deg) saturate(6.2) contrast(1.05)', group: VIVID },
+  { key: 'vivid-teal', label: 'Teal — vivid', filter: 'grayscale(1) brightness(0.58) sepia(1) hue-rotate(148deg) saturate(4) contrast(1.05)', group: VIVID },
+  { key: 'vivid-emerald', label: 'Emerald — vivid', filter: 'grayscale(1) brightness(0.58) sepia(1) hue-rotate(102deg) saturate(3.5) contrast(1.05)', group: VIVID },
 ] as const;
 
 /** The default look when nothing is stored (matches the old soften-on default). */
