@@ -37,6 +37,23 @@ type Tab = 'library' | 'playlists' | 'people' | 'saved';
  * videos isn't supported on mobile yet).
  */
 const PLAY_ALL_KEY = 'kn.mobile.playAll';
+/** Open-viewer snapshot (per tab) so a reload — e.g. after a server restart —
+ *  reopens the same item, slideshow included, instead of dropping to the grid. */
+const VIEWER_KEY = 'kn.mobile.viewer';
+const VIEWER_MAX_AGE_MS = 30 * 60_000;
+const VIEWER_RESTORE_MAX_PAGES = 6;
+interface ViewerSnapshot { uuid: string; slideshow: boolean; href: string; at: number }
+function readViewerSnapshot(): ViewerSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(VIEWER_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as ViewerSnapshot;
+    if (!v?.uuid || Date.now() - v.at > VIEWER_MAX_AGE_MS) return null;
+    // Only for the same search/filters (the URL carries them).
+    if (v.href !== location.pathname + location.search) return null;
+    return v;
+  } catch { return null; }
+}
 
 function stepPhotoIndex(items: MediaItemDto[], from: number, dir: 1 | -1): number {
   const n = items.length;
@@ -380,6 +397,61 @@ export function MobileApp() {
   const onVideoEnded = () => {
     if (playAll && selected?.kind === 'video' && !screensaverOpen) advanceVideo(selected.uuid);
   };
+
+  // ── Survive reloads: remember the open viewer, reopen it after a reload ──
+  // Read once, before the persist effect below can overwrite it.
+  const restoreRef = useRef<ViewerSnapshot | null | undefined>(undefined);
+  if (restoreRef.current === undefined && typeof window !== 'undefined') {
+    restoreRef.current = readViewerSnapshot();
+  }
+  const restorePagesRef = useRef(0);
+  useEffect(() => {
+    const want = restoreRef.current;
+    if (!want) return;
+    const hit = items.find((i) => i.uuid === want.uuid);
+    if (hit) {
+      restoreRef.current = null;
+      setSelectedUuid(hit.uuid);
+      if (want.slideshow && hit.kind === 'photo') setSlideshow(true);
+      return;
+    }
+    if (active.isFetching || isFetchingNextPage) return; // wait for results
+    if (hasMore && restorePagesRef.current < VIEWER_RESTORE_MAX_PAGES) {
+      restorePagesRef.current++;
+      void fetchNextPage();
+      return;
+    }
+    if (items.length > 0 || !hasMore) restoreRef.current = null; // not found → give up
+  }, [items, hasMore, active.isFetching, isFetchingNextPage, fetchNextPage]);
+  useEffect(() => {
+    if (restoreRef.current) {
+      if (!selectedUuid) return; // still restoring — don't clobber the snapshot
+      restoreRef.current = null; // the user opened something themselves
+    }
+    try {
+      if (selectedUuid) {
+        const snap: ViewerSnapshot = {
+          uuid: selectedUuid, slideshow, href: location.pathname + location.search, at: Date.now(),
+        };
+        sessionStorage.setItem(VIEWER_KEY, JSON.stringify(snap));
+      } else {
+        sessionStorage.removeItem(VIEWER_KEY);
+      }
+    } catch { /* private mode */ }
+  }, [selectedUuid, slideshow, url]);
+  // Keep the timestamp fresh while a long viewing session sits on one item.
+  useEffect(() => {
+    if (!selectedUuid) return;
+    const t = window.setInterval(() => {
+      try {
+        const raw = sessionStorage.getItem(VIEWER_KEY);
+        if (!raw) return;
+        const v = JSON.parse(raw) as ViewerSnapshot;
+        sessionStorage.setItem(VIEWER_KEY, JSON.stringify({ ...v, at: Date.now() }));
+      } catch { /* ignore */ }
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, [selectedUuid]);
 
   // Leaving the viewer ends the slideshow.
   const closeViewer = () => { setSlideshow(false); setSelectedUuid(null); };
