@@ -10,7 +10,7 @@
 
 import { getUserSqlite } from '@/db/user-client';
 import { bumpConfigRev } from '@/server/sync-broker';
-import { DEFAULT_SCREENSAVER_LOOK, isScreensaverLook } from '@/lib/screensaver-looks';
+import { DEFAULT_SCREENSAVER_LOOK, canonicalLook, isScreensaverLook } from '@/lib/screensaver-looks';
 
 // App-global config under the single-user v0.1 id.
 const CONFIG_USER_ID = 1;
@@ -153,7 +153,8 @@ export function getScreensaverLook(): string {
   const row = db.prepare(
     'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
   ).get(CONFIG_USER_ID, STORAGE_PREFIX + LOOK_KEY) as { value: string | null } | undefined;
-  if (row?.value && isScreensaverLook(row.value)) return row.value;
+  // canonicalLook: a retired preset (tint-*/vivid-*) reads back as its wheel color.
+  if (row?.value && isScreensaverLook(row.value)) return canonicalLook(row.value);
   // No explicit look chosen yet — honor the legacy soften toggle.
   if (readOverride('screensaver.filter') === false) return 'off';
   return DEFAULT_SCREENSAVER_LOOK;

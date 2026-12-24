@@ -16,12 +16,14 @@ import { CustomScreensaversCard } from './CustomScreensaversCard';
 import { useState } from 'react';
 import {
   SCREENSAVER_LOOKS, DEFAULT_SCREENSAVER_LOOK, lookFilter, colorLookKey, parseColorLook,
+  type ColorizeStyle,
 } from '@/lib/screensaver-looks';
 import { ColorWheel } from './ColorWheel';
 
 /** Select value standing for "a custom color from the wheel". */
 const CUSTOM = '__custom';
-const DEFAULT_CUSTOM = { hue: 200, saturation: 70 };
+const DEFAULT_CUSTOM: ColorLook = { hue: 200, saturation: 70, style: 'vivid' };
+type ColorLook = { hue: number; saturation: number; style: ColorizeStyle };
 
 export function ScreensaverAdmin() {
   const utils = trpc.useUtils();
@@ -33,9 +35,14 @@ export function ScreensaverAdmin() {
   const currentLook = lookQuery.data?.look ?? DEFAULT_SCREENSAVER_LOOK;
   const custom = parseColorLook(currentLook);
   // While dragging the wheel: the color being previewed, not yet saved.
-  const [draft, setDraft] = useState<{ hue: number; saturation: number } | null>(null);
+  const [draft, setDraft] = useState<ColorLook | null>(null);
   const shown = draft ?? custom ?? DEFAULT_CUSTOM;
-  const previewLook = draft ? colorLookKey(draft.hue, draft.saturation) : currentLook;
+  const previewLook = draft ? colorLookKey(draft.hue, draft.saturation, draft.style) : currentLook;
+  const commitColor = (c: ColorLook) =>
+    setLook.mutate(
+      { look: colorLookKey(c.hue, c.saturation, c.style) },
+      { onSettled: () => setDraft(null) },
+    );
 
   const set = trpc.config.set.useMutation({
     onMutate: async ({ key, value }) => {
@@ -96,8 +103,8 @@ export function ScreensaverAdmin() {
               <div className="text-sm font-medium text-zinc-100">Look</div>
               <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
                 A color filter applied over the footage. <span className="text-zinc-400">Soften</span>{' '}
-                dims and blurs it so it recedes into the background; the others tint it
-                (black &amp; white, vintage, cool, warm…). Changes apply live.
+                dims and blurs it so it recedes into the background; the others are classic
+                grades. Or tint it any color with the wheel below. Changes apply live.
               </p>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -121,7 +128,7 @@ export function ScreensaverAdmin() {
                 disabled={setLook.isPending || lookQuery.isLoading}
                 onChange={(e) => setLook.mutate({
                   look: e.target.value === CUSTOM
-                    ? colorLookKey(DEFAULT_CUSTOM.hue, DEFAULT_CUSTOM.saturation)
+                    ? colorLookKey(DEFAULT_CUSTOM.hue, DEFAULT_CUSTOM.saturation, DEFAULT_CUSTOM.style)
                     : e.target.value,
                 })}
                 aria-label="Screensaver look"
@@ -154,23 +161,44 @@ export function ScreensaverAdmin() {
             </div>
           </div>
 
-          {/* Custom color: any hue × saturation, solved into a filter chain at
-              the same dimness as the named tints (src/lib/colorize.ts). Always
-              shown; touching the wheel switches the look to the custom color. */}
+          {/* Colorize: any hue × saturation, soft or vivid, solved into a
+              filter chain at a constant dimness (src/lib/colorize.ts). Always
+              shown; touching the wheel switches the look to that color. */}
           <div className="mt-5 pt-5 border-t border-zinc-800 flex items-center gap-6">
-            <ColorWheel
-              hue={shown.hue}
-              saturation={shown.saturation}
-              showMarker={!!custom || !!draft}
-              disabled={lookQuery.isLoading}
-              onChange={(hue, saturation) => setDraft({ hue, saturation })}
-              onCommit={(hue, saturation) => {
-                setLook.mutate(
-                  { look: colorLookKey(hue, saturation) },
-                  { onSettled: () => setDraft(null) },
-                );
-              }}
-            />
+            <div className="shrink-0 flex flex-col items-center gap-3">
+              <ColorWheel
+                hue={shown.hue}
+                saturation={shown.saturation}
+                showMarker={!!custom || !!draft}
+                disabled={lookQuery.isLoading}
+                onChange={(hue, saturation) => setDraft({ hue, saturation, style: shown.style })}
+                onCommit={(hue, saturation) => commitColor({ hue, saturation, style: shown.style })}
+              />
+              {/* Soft: highlights fade toward neutral, gentler color (the
+                  original Colorize look). Vivid: color holds into the highlights. */}
+              <div role="radiogroup" aria-label="Colorize style"
+                   className="inline-flex rounded-md ring-1 ring-zinc-700 p-0.5 bg-zinc-950">
+                {(['soft', 'vivid'] as const).map((st) => {
+                  const on = shown.style === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={lookQuery.isLoading}
+                      onClick={() => commitColor({ hue: shown.hue, saturation: shown.saturation, style: st })}
+                      className={`px-3 py-1 text-xs rounded capitalize transition
+                                  ${on && (custom || draft)
+                                    ? 'bg-zinc-700 text-zinc-100'
+                                    : on ? 'bg-zinc-800 text-zinc-300' : 'text-zinc-500 hover:text-zinc-200'}`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="min-w-0 flex-1 flex flex-col gap-3">
               {/* Bigger preview: a gray ramp + color ramp through the filter,
                   i.e. shadows → highlights as the footage will render. */}
@@ -196,9 +224,11 @@ export function ScreensaverAdmin() {
                 Saturation <span className="text-zinc-100">{shown.saturation}%</span>
               </div>
               <p className="text-xs text-zinc-500 leading-relaxed">
-                Drag around the wheel to pick the hue; toward the rim for more vivid,
+                Drag around the wheel to pick the hue; toward the rim for stronger color,
                 toward the centre for subtler (centre = black &amp; white). Arrow keys
-                fine-tune. Saved when you let go; the presets above stay one click away.
+                fine-tune. <span className="text-zinc-400">Soft</span> keeps it gentle with
+                highlights fading to neutral; <span className="text-zinc-400">Vivid</span> holds
+                the color into the highlights. Saved when you let go.
               </p>
             </div>
           </div>
