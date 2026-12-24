@@ -8,6 +8,7 @@ import { resumePlayback } from '@/lib/resume-playback';
 import { restoreAudioOwner, writeAudioOwner } from '@/lib/audio-owner';
 import { usePreference } from '@/lib/preferences';
 import { useSync, useSyncEvent } from '@/lib/sync';
+import { serverReachable } from '@/lib/server-reachable';
 import { flashHud } from '@/lib/action-hud';
 import { BookmarkWheel } from '@/components/BookmarkWheel';
 import {
@@ -133,17 +134,6 @@ interface Props {
  *   → tap           next item (via onNext prop)
  *   → hold          fast-forward (scrub forward)
  */
-/** Is the KenNook server answering? Any non-5xx counts (same rule as the sync
- *  heartbeat), so an auth hiccup doesn't read as an outage. */
-async function serverReachable(): Promise<boolean> {
-  try {
-    const res = await fetch('/api/sync/state', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-    return res.status < 500;
-  } catch {
-    return false;
-  }
-}
-
 export function VideoPlayer({
   src,
   autoPlay = true,

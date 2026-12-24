@@ -6,6 +6,7 @@ import {
   getVideoProgress,
   setVideoProgress,
 } from '@/lib/video-progress';
+import { serverReachable } from '@/lib/server-reachable';
 
 const PROGRESS_SAVE_THROTTLE_MS = 2000;
 const RESUME_MIN_S = 2;
@@ -75,7 +76,34 @@ export function LiteVideo({
   useEffect(() => {
     errorReportedRef.current = false;
     setCurrent(0); setDuration(0); setBuffered(0); setScrub(null);
+    setOutage(false);
+    outageRef.current = null;
   }, [src]);
+
+  // Server outage vs. broken file (same approach as the desktop VideoPlayer).
+  // A server restart mid-play surfaces as a media `error`. If the server isn't
+  // answering, it's an outage: don't report a playback failure (that counts
+  // toward auto-exclude), remember where we were and whether it was playing,
+  // poll until the server is back, then reload and pick up from there.
+  const [outage, setOutage] = useState(false);
+  const outageRef = useRef<{ at: number; playing: boolean } | null>(null);
+  useEffect(() => {
+    if (!outage) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (cancelled) return;
+      if (await serverReachable()) {
+        if (cancelled) return;
+        setOutage(false);
+        ref.current?.load(); // onLoadedMetadata seeks back; see below
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), 3000);
+    };
+    timer = window.setTimeout(() => void tick(), 1500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [outage]);
 
   useEffect(() => { onPausedChange?.(paused); }, [paused, onPausedChange]);
 
@@ -195,12 +223,31 @@ export function LiteVideo({
                     ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
         onPlay={() => setPaused(false)}
         onPause={() => { setPaused(true); persist(true); }}
-        onError={() => {
-          if (!errorReportedRef.current) { errorReportedRef.current = true; onError?.(); }
+        onError={(e) => {
+          const v = e.currentTarget;
+          // Captured now: by the time the check returns, the element has moved on.
+          const at = v.currentTime;
+          const playing = !paused || outageRef.current?.playing === true;
+          void serverReachable().then((up) => {
+            if (!up) {
+              outageRef.current = { at: at > 0 ? at : outageRef.current?.at ?? 0, playing };
+              setOutage(true);
+              return;
+            }
+            if (!errorReportedRef.current) { errorReportedRef.current = true; onError?.(); }
+          });
         }}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           setDuration(v.duration || 0);
+          // Back from a server outage → same spot, and keep playing if it was.
+          const resume = outageRef.current;
+          if (resume) {
+            outageRef.current = null;
+            v.currentTime = Math.max(0, Math.min((v.duration || 0) - 0.1, resume.at));
+            if (resume.playing && !suspended) v.play().catch(() => {});
+            return;
+          }
           const saved = getVideoProgress(progressKey);
           if (
             saved !== null &&
