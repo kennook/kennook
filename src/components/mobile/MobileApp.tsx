@@ -361,6 +361,22 @@ export function MobileApp() {
     if (items.length === awaitingMoreFrom.count && hasMore) return;
     advanceVideo(awaitingMoreFrom.uuid);
   }, [awaitingMoreFrom, isFetchingNextPage, items, hasMore, selectedUuid, advanceVideo]);
+  // Feed-style vertical swipe targets (videos only, skipping photos). Next
+  // reuses the Play-all stepper (pulls another page when needed); previous
+  // walks back without wrapping.
+  const hasNextVideo = selectedIndex >= 0 && (
+    hasMore || items.some((it, i) => i > selectedIndex && it.kind === 'video'));
+  const prevVideoIndex = (() => {
+    for (let i = selectedIndex - 1; i >= 0; i--) if (items[i].kind === 'video') return i;
+    return -1;
+  })();
+  const onNextVideo = hasNextVideo && selected
+    ? () => { setSlideshow(false); advanceVideo(selected.uuid); }
+    : undefined;
+  const onPrevVideo = prevVideoIndex >= 0
+    ? () => { setSlideshow(false); setSelectedUuid(items[prevVideoIndex].uuid); }
+    : undefined;
+
   const onVideoEnded = () => {
     if (playAll && selected?.kind === 'video' && !screensaverOpen) advanceVideo(selected.uuid);
   };
@@ -677,6 +693,8 @@ export function MobileApp() {
         playAll={playAll}
         onTogglePlayAll={togglePlayAll}
         onVideoEnded={onVideoEnded}
+        onNextVideo={onNextVideo}
+        onPrevVideo={onPrevVideo}
         onClose={closeViewer}
         onPrev={onPrev}
         onNext={onNext}

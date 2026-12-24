@@ -48,6 +48,10 @@ interface Props {
   playAll?: boolean;
   onTogglePlayAll?: () => void;
   onVideoEnded?: () => void;
+  /** Feed-style vertical swipe: up → next video, down → previous video.
+   *  Undefined = nothing that way (the drag rubber-bands back). */
+  onNextVideo?: () => void;
+  onPrevVideo?: () => void;
 }
 
 /**
@@ -65,7 +69,7 @@ export function MobileViewer({
   slideshow = false, canSlideshow = false, onToggleSlideshow,
   slideshowMs = 0, onSlower, onFaster, atMinSpeed = false, atMaxSpeed = false,
   fit = 'cover', onToggleFit, onSlideshowPrev, onSlideshowNext,
-  playAll = false, onTogglePlayAll, onVideoEnded,
+  playAll = false, onTogglePlayAll, onVideoEnded, onNextVideo, onPrevVideo,
 }: Props) {
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
@@ -130,10 +134,72 @@ export function MobileViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.uuid, slideshow]);
 
+  // ── Feed-style vertical swipe ────────────────────────────────────────────
+  // The stage (media + chrome) follows the finger vertically; release past a
+  // distance/flick threshold slides it off and the next/previous video slides
+  // in from the other side. No neighbour → rubber-band and spring back.
+  // Controls (scrubber, buttons, the marks sheet) stop touch propagation, so
+  // dragging those never starts a swipe.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const axisRef = useRef<'v' | 'h' | null>(null);
+  const dyRef = useRef(0);
+  const enterFromRef = useRef<number | null>(null); // +1 = from below, -1 = from above
+  const enterFallbackRef = useRef<number | undefined>(undefined);
+  const vNavRef = useRef({ next: onNextVideo, prev: onPrevVideo });
+  vNavRef.current = { next: onNextVideo, prev: onPrevVideo };
+
+  const setStage = (y: number, ms = 0) => {
+    const el = stageRef.current;
+    if (!el) return;
+    el.style.transition = ms ? `transform ${ms}ms cubic-bezier(0.2, 0.8, 0.2, 1)` : 'none';
+    el.style.transform = y ? `translate3d(0, ${y}px, 0)` : '';
+  };
+
+  // Native, non-passive touchmove: we must preventDefault during a vertical
+  // drag so iOS doesn't rubber-band / pull-to-refresh the page underneath.
+  const hasItem = !!item;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onMove = (e: TouchEvent) => {
+      const start = touchRef.current;
+      const t = e.touches[0];
+      if (!start || !t || e.touches.length > 1) return;
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      if (!axisRef.current) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > 1.5 * Math.abs(dx)) axisRef.current = 'v';
+        else if (Math.abs(dx) > 10) axisRef.current = 'h';
+        else return;
+      }
+      if (axisRef.current !== 'v') return;
+      e.preventDefault();
+      const allowed = dy < 0 ? !!vNavRef.current.next : !!vNavRef.current.prev;
+      dyRef.current = dy;
+      setStage(allowed ? dy : dy * 0.25);
+    };
+    root.addEventListener('touchmove', onMove, { passive: false });
+    return () => root.removeEventListener('touchmove', onMove);
+  }, [hasItem]);
+
+  // A new item after a committed swipe → slide it in from the far side.
+  useEffect(() => {
+    const from = enterFromRef.current;
+    if (from == null) return;
+    enterFromRef.current = null;
+    window.clearTimeout(enterFallbackRef.current);
+    setStage(from * window.innerHeight);
+    requestAnimationFrame(() => requestAnimationFrame(() => setStage(0, 240)));
+  }, [item?.uuid]);
+  useEffect(() => () => window.clearTimeout(enterFallbackRef.current), []);
+
   const onTouchStart = (e: React.TouchEvent) => {
     const t = e.touches[0];
     if (!t) return;
     touchRef.current = { x: t.clientX, y: t.clientY, t: performance.now() };
+    axisRef.current = null;
+    dyRef.current = 0;
   };
 
   const onTouchEnd = (e: React.TouchEvent) => {
@@ -145,6 +211,29 @@ export function MobileViewer({
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
     const dt = performance.now() - start.t;
+
+    if (axisRef.current === 'v') {
+      axisRef.current = null;
+      const h = window.innerHeight;
+      const go = dy < 0 ? vNavRef.current.next : vNavRef.current.prev;
+      const flick = Math.abs(dy) > 40 && dt < 300;
+      if (go && (Math.abs(dy) > h * 0.18 || flick)) {
+        const dir = dy < 0 ? -1 : 1;
+        setStage(dir * h, 180);
+        window.setTimeout(() => {
+          enterFromRef.current = -dir;
+          go();
+          // The item may not change (e.g. waiting on the next page) — don't
+          // leave the stage parked off-screen.
+          enterFallbackRef.current = window.setTimeout(() => {
+            if (enterFromRef.current != null) { enterFromRef.current = null; setStage(0, 240); }
+          }, 1500);
+        }, 180);
+      } else {
+        setStage(0, 220);
+      }
+      return;
+    }
 
     // Tap toggles the chrome (for videos that includes the transport).
     if (Math.abs(dx) < 8 && Math.abs(dy) < 8 && dt < 350) {
@@ -183,174 +272,178 @@ export function MobileViewer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black"
+      ref={rootRef}
+      className="fixed inset-0 z-50 bg-black overflow-hidden overscroll-none"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
+      onTouchCancel={() => { touchRef.current = null; axisRef.current = null; setStage(0, 220); }}
     >
-      {item.kind === 'photo' ? (
-        <img
-          src={item.previewUrl}
-          alt={item.filename}
-          draggable={false}
-          className={`absolute inset-0 w-full h-full select-none transition-transform duration-200
-                      ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
-          style={item.rotation ? { transform: `rotate(${item.rotation}deg)` } : undefined}
-        />
-      ) : (
-        <LiteVideo
-          // Stable key: one <video> element across items, so "Play all" can
-          // swap the src without leaving native fullscreen, and iOS keeps the
-          // element's user-gesture playback permission (sound stays on).
-          key="video"
-          src={item.mediaUrl}
-          uuid={item.uuid}
-          librarySlug={item.librarySlug}
-          progressKey={`${item.librarySlug}:${item.uuid}`}
-          onError={onPlaybackFailure ? () => onPlaybackFailure(item) : undefined}
-          suspended={suspended}
-          fit={fit}
-          onToggleFit={onToggleFit}
-          chromeVisible={chromeVisible}
-          onActivity={pulseChrome}
-          onPausedChange={onVideoPausedChange}
-          playAll={playAll}
-          onTogglePlayAll={onTogglePlayAll}
-          onEnded={onVideoEnded}
-        />
-      )}
+      <div ref={stageRef} className="absolute inset-0 will-change-transform">
+        {item.kind === 'photo' ? (
+          <img
+            src={item.previewUrl}
+            alt={item.filename}
+            draggable={false}
+            className={`absolute inset-0 w-full h-full select-none transition-transform duration-200
+                        ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+            style={item.rotation ? { transform: `rotate(${item.rotation}deg)` } : undefined}
+          />
+        ) : (
+          <LiteVideo
+            // Stable key: one <video> element across items, so "Play all" can
+            // swap the src without leaving native fullscreen, and iOS keeps the
+            // element's user-gesture playback permission (sound stays on).
+            key="video"
+            src={item.mediaUrl}
+            uuid={item.uuid}
+            librarySlug={item.librarySlug}
+            progressKey={`${item.librarySlug}:${item.uuid}`}
+            onError={onPlaybackFailure ? () => onPlaybackFailure(item) : undefined}
+            suspended={suspended}
+            fit={fit}
+            onToggleFit={onToggleFit}
+            chromeVisible={chromeVisible}
+            onActivity={pulseChrome}
+            onPausedChange={onVideoPausedChange}
+            playAll={playAll}
+            onTogglePlayAll={onTogglePlayAll}
+            onEnded={onVideoEnded}
+          />
+        )}
 
-      {/* Top chrome — close + like. Swallow touches so tapping a control
-          doesn't also trigger the background's tap-to-toggle (which would hide
-          the chrome out from under the press). */}
-      <div
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
-        className={`absolute top-0 inset-x-0 z-10 ${chromeClass}
-                    px-3 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3
-                    bg-gradient-to-b from-black/70 to-transparent
-                    flex items-center justify-between`}
-      >
-        <button
-          onClick={onClose}
-          aria-label="Close"
-          className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
-                     text-zinc-100 flex items-center justify-center"
-        >
-          <CloseIcon />
-        </button>
-
-        <div className="flex items-center gap-3">
-          {canSlideshow && onToggleSlideshow && (
-            <button
-              onClick={onToggleSlideshow}
-              aria-label={slideshow ? 'Pause slideshow' : 'Play slideshow'}
-              className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
-                         text-zinc-100 flex items-center justify-center"
-            >
-              {slideshow ? <PauseIcon /> : <PlayIcon />}
-            </button>
-          )}
-          {item.kind === 'photo' && onRotate && (
-            <button
-              onClick={() => {
-                const next = (((item.rotation ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
-                onRotate(item, next);
-              }}
-              aria-label="Rotate"
-              className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
-                         text-zinc-100 flex items-center justify-center"
-            >
-              <RotateIcon />
-            </button>
-          )}
-          {onSetLikes && (
-            <button
-              onClick={tapLike}
-              aria-label="Like"
-              className="h-14 px-5 rounded-full bg-black/40 backdrop-blur
-                         text-zinc-100 flex items-center gap-2"
-            >
-              <Heart filled={displayLikes > 0} />
-              {displayLikes > 0 && (
-                <span className="text-sm font-semibold text-rose-400 tabular-nums">
-                  {displayLikes}
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom chrome. During a slideshow this hosts the speed control; the
-          rest of the time it's the photo's filename. On videos LiteVideo
-          paints its own transport here, so we paint neither. */}
-      {slideshow && onSlower && onFaster ? (
+        {/* Top chrome — close + like. Swallow touches so tapping a control
+            doesn't also trigger the background's tap-to-toggle (which would hide
+            the chrome out from under the press). */}
         <div
           onTouchStart={(e) => e.stopPropagation()}
           onTouchEnd={(e) => e.stopPropagation()}
-          className={`absolute bottom-0 inset-x-0 z-10 ${chromeClass}
-                      pb-[max(env(safe-area-inset-bottom),1rem)] pt-8
-                      flex justify-center`}
+          className={`absolute top-0 inset-x-0 z-10 ${chromeClass}
+                      px-3 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3
+                      bg-gradient-to-b from-black/70 to-transparent
+                      flex items-center justify-between`}
         >
-          <div className="flex items-center gap-1 rounded-full bg-black/50 backdrop-blur px-1.5 py-1.5">
-            {onSlideshowPrev && (
-              <SpeedButton
-                label="Previous photo"
-                onClick={() => { manualNavRef.current = true; onSlideshowPrev(); pulseChrome(); }}
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
+                       text-zinc-100 flex items-center justify-center"
+          >
+            <CloseIcon />
+          </button>
+
+          <div className="flex items-center gap-3">
+            {canSlideshow && onToggleSlideshow && (
+              <button
+                onClick={onToggleSlideshow}
+                aria-label={slideshow ? 'Pause slideshow' : 'Play slideshow'}
+                className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
+                           text-zinc-100 flex items-center justify-center"
               >
-                <PrevIcon />
-              </SpeedButton>
+                {slideshow ? <PauseIcon /> : <PlayIcon />}
+              </button>
             )}
-            <SpeedButton label="Faster" disabled={atMinSpeed} onClick={() => { onFaster(); pulseChrome(); }}>
-              <MinusIcon />
-            </SpeedButton>
-            <span className="w-12 text-center text-sm font-medium tabular-nums text-zinc-100">
-              {formatInterval(slideshowMs)}
-            </span>
-            <SpeedButton label="Slower" disabled={atMaxSpeed} onClick={() => { onSlower(); pulseChrome(); }}>
-              <PlusIcon />
-            </SpeedButton>
-            {onSlideshowNext && (
-              <SpeedButton
-                label="Next photo"
-                onClick={() => { manualNavRef.current = true; onSlideshowNext(); pulseChrome(); }}
+            {item.kind === 'photo' && onRotate && (
+              <button
+                onClick={() => {
+                  const next = (((item.rotation ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+                  onRotate(item, next);
+                }}
+                aria-label="Rotate"
+                className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
+                           text-zinc-100 flex items-center justify-center"
               >
-                <NextIcon />
-              </SpeedButton>
+                <RotateIcon />
+              </button>
             )}
-            {onToggleFit && (
-              <SpeedButton
-                label={fit === 'cover' ? 'Fit to screen' : 'Fill screen'}
-                onClick={() => { onToggleFit(); pulseChrome(); }}
+            {onSetLikes && (
+              <button
+                onClick={tapLike}
+                aria-label="Like"
+                className="h-14 px-5 rounded-full bg-black/40 backdrop-blur
+                           text-zinc-100 flex items-center gap-2"
               >
-                {fit === 'cover' ? <ContractIcon /> : <ExpandIcon />}
-              </SpeedButton>
+                <Heart filled={displayLikes > 0} />
+                {displayLikes > 0 && (
+                  <span className="text-sm font-semibold text-rose-400 tabular-nums">
+                    {displayLikes}
+                  </span>
+                )}
+              </button>
             )}
           </div>
         </div>
-      ) : (!isVideo && (
-        <div
-          onTouchStart={(e) => e.stopPropagation()}
-          onTouchEnd={(e) => e.stopPropagation()}
-          className={`absolute bottom-0 inset-x-0 z-10 ${chromeClass}
-                      px-4 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-6
-                      bg-gradient-to-t from-black/70 to-transparent
-                      flex items-center gap-2`}
-        >
-          <span className="flex-1 min-w-0 truncate text-zinc-300 text-xs">{item.filename}</span>
-          {onToggleFit && (
-            <button
-              onClick={onToggleFit}
-              aria-label={fit === 'cover' ? 'Fit whole photo to screen' : 'Fill the screen'}
-              title={fit === 'cover' ? 'Fit to screen' : 'Fill screen'}
-              className="shrink-0 w-11 h-11 -mr-1 flex items-center justify-center rounded-full
-                         text-zinc-100 active:bg-white/10"
-            >
-              {fit === 'cover' ? <ContractIcon /> : <ExpandIcon />}
-            </button>
-          )}
-        </div>
-      ))}
+
+        {/* Bottom chrome. During a slideshow this hosts the speed control; the
+            rest of the time it's the photo's filename. On videos LiteVideo
+            paints its own transport here, so we paint neither. */}
+        {slideshow && onSlower && onFaster ? (
+          <div
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className={`absolute bottom-0 inset-x-0 z-10 ${chromeClass}
+                        pb-[max(env(safe-area-inset-bottom),1rem)] pt-8
+                        flex justify-center`}
+          >
+            <div className="flex items-center gap-1 rounded-full bg-black/50 backdrop-blur px-1.5 py-1.5">
+              {onSlideshowPrev && (
+                <SpeedButton
+                  label="Previous photo"
+                  onClick={() => { manualNavRef.current = true; onSlideshowPrev(); pulseChrome(); }}
+                >
+                  <PrevIcon />
+                </SpeedButton>
+              )}
+              <SpeedButton label="Faster" disabled={atMinSpeed} onClick={() => { onFaster(); pulseChrome(); }}>
+                <MinusIcon />
+              </SpeedButton>
+              <span className="w-12 text-center text-sm font-medium tabular-nums text-zinc-100">
+                {formatInterval(slideshowMs)}
+              </span>
+              <SpeedButton label="Slower" disabled={atMaxSpeed} onClick={() => { onSlower(); pulseChrome(); }}>
+                <PlusIcon />
+              </SpeedButton>
+              {onSlideshowNext && (
+                <SpeedButton
+                  label="Next photo"
+                  onClick={() => { manualNavRef.current = true; onSlideshowNext(); pulseChrome(); }}
+                >
+                  <NextIcon />
+                </SpeedButton>
+              )}
+              {onToggleFit && (
+                <SpeedButton
+                  label={fit === 'cover' ? 'Fit to screen' : 'Fill screen'}
+                  onClick={() => { onToggleFit(); pulseChrome(); }}
+                >
+                  {fit === 'cover' ? <ContractIcon /> : <ExpandIcon />}
+                </SpeedButton>
+              )}
+            </div>
+          </div>
+        ) : (!isVideo && (
+          <div
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className={`absolute bottom-0 inset-x-0 z-10 ${chromeClass}
+                        px-4 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-6
+                        bg-gradient-to-t from-black/70 to-transparent
+                        flex items-center gap-2`}
+          >
+            <span className="flex-1 min-w-0 truncate text-zinc-300 text-xs">{item.filename}</span>
+            {onToggleFit && (
+              <button
+                onClick={onToggleFit}
+                aria-label={fit === 'cover' ? 'Fit whole photo to screen' : 'Fill the screen'}
+                title={fit === 'cover' ? 'Fit to screen' : 'Fill screen'}
+                className="shrink-0 w-11 h-11 -mr-1 flex items-center justify-center rounded-full
+                           text-zinc-100 active:bg-white/10"
+              >
+                {fit === 'cover' ? <ContractIcon /> : <ExpandIcon />}
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
