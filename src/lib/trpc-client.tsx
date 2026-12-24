@@ -11,6 +11,7 @@ import { CurrentUserProvider } from '@/lib/current-user';
 import { SyncProvider, SESSION_ID } from '@/lib/sync';
 import { ViewedBackfill } from '@/components/ViewedBackfill';
 import { ReloadPrompt } from '@/components/ReloadPrompt';
+import { LanFallback } from '@/components/LanFallback';
 import { ConnectionGuard, AppErrorBoundary } from '@/components/ConnectionGuard';
 import { ScreensaverShroud } from '@/components/ScreensaverShroud';
 
@@ -71,6 +72,8 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
               {/* Overlay sits ABOVE the boundary so it stays visible even if a
                   child render crashes during the outage. */}
               <ConnectionGuard />
+              {/* local. page lost the LAN → hop to the relay (see LanFallback). */}
+              <LanFallback />
               <AppErrorBoundary>
                 <ScreensaverShroud>{children}</ScreensaverShroud>
               </AppErrorBoundary>
