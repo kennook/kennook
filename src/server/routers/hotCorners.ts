@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { router, publicProcedure } from '@/server/trpc';
 import { getHotCorners, setHotCorners } from '@/server/hot-corners';
 import { HOT_CORNER_ACTIONS } from '@/lib/hot-corner';
-import { publishToUser } from '@/server/sync-broker';
+import { bumpDataRev, publishToUser } from '@/server/sync-broker';
 
 const actionEnum = z.enum(HOT_CORNER_ACTIONS);
 const mapSchema = z.object({
@@ -25,6 +25,9 @@ export const hotCornersRouter = router({
     .input(mapSchema)
     .mutation(({ input, ctx }) => {
       setHotCorners(ctx.userId, input);
+      // Per-user rev → devices on the OTHER server process (which miss the
+      // in-memory SSE) see `data.changed` on their next /api/sync/state poll.
+      bumpDataRev(ctx.userId);
       publishToUser(ctx.userId, { sessionId: ctx.sessionId, event: { type: 'config.changed' } });
       return { ok: true };
     }),

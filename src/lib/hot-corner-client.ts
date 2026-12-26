@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { trpc } from '@/lib/trpc-client';
+import { useSyncEvent } from '@/lib/sync';
 import {
   cornerAt,
   DEFAULT_HOT_CORNERS,
@@ -104,6 +105,13 @@ const COOLDOWN_MS = 1200;
  */
 export function useHotCornerEngine(onAction: (action: HotCornerAction) => void): void {
   const map = useMap();
+  // Live updates: a save on another window/device arrives as `config.changed`
+  // (same process, SSE) or `data.changed` (other process, via the rev poll).
+  // The engine is mounted once, so this one listener refreshes the shared
+  // query for every viewer/player that reads it.
+  const utils = trpc.useUtils();
+  useSyncEvent('config.changed', () => { void utils.hotCorners.get.invalidate(); });
+  useSyncEvent('data.changed', () => { void utils.hotCorners.get.invalidate(); });
   const mapRef = useRef(map); mapRef.current = map;
   const onActionRef = useRef(onAction); onActionRef.current = onAction;
   // The corner the cursor currently occupies (so we fire on ENTRY, not while
