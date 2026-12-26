@@ -6,7 +6,7 @@
  * viewer/player that consults the fade predicate (react-query dedupes).
  */
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import {
   cornerAt,
@@ -17,9 +17,66 @@ import {
   type HotCornerMap,
 } from './hot-corner';
 
+// ── Per-device override ───────────────────────────────────────────────────
+// The account map syncs to every device, but corners interact with the local
+// browser/OS (e.g. Chrome revealing its toolbar at the top edge in fullscreen,
+// a dock or taskbar). A device can therefore keep its own map in localStorage;
+// when present it wins over the account map on this device only.
+
+const DEVICE_KEY = 'kn.hotCorners.device';
+const DEVICE_EVENT = 'kn-hotcorners-device';
+const CORNERS: Corner[] = ['topLeft', 'topRight', 'bottomLeft', 'bottomRight'];
+
+let cachedRaw: string | null | undefined;
+let cachedMap: HotCornerMap | null = null;
+function readDeviceMap(): HotCornerMap | null {
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(DEVICE_KEY); } catch { /* private mode */ }
+  if (raw === cachedRaw) return cachedMap;
+  cachedRaw = raw;
+  cachedMap = null;
+  if (raw) {
+    try {
+      const v = JSON.parse(raw) as Partial<HotCornerMap>;
+      const out = { ...DEFAULT_HOT_CORNERS };
+      for (const c of CORNERS) {
+        const a = v[c];
+        if (a === 'off' || a === 'screensaver' || a === 'hideControls') out[c] = a;
+      }
+      cachedMap = out;
+    } catch { /* bad JSON → no override */ }
+  }
+  return cachedMap;
+}
+
+/** Set (or with `null`, clear) this device's hot-corner override. */
+export function setDeviceHotCorners(map: HotCornerMap | null): void {
+  try {
+    if (map) localStorage.setItem(DEVICE_KEY, JSON.stringify(map));
+    else localStorage.removeItem(DEVICE_KEY);
+  } catch { /* ignore */ }
+  window.dispatchEvent(new Event(DEVICE_EVENT));
+}
+
+function subscribeDevice(cb: () => void): () => void {
+  const onStorage = (e: StorageEvent) => { if (e.key === DEVICE_KEY) cb(); };
+  window.addEventListener(DEVICE_EVENT, cb);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(DEVICE_EVENT, cb);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** This device's override map, or null when it follows the account. */
+export function useDeviceHotCorners(): HotCornerMap | null {
+  return useSyncExternalStore(subscribeDevice, readDeviceMap, () => null);
+}
+
 function useMap(): HotCornerMap {
   const q = trpc.hotCorners.get.useQuery(undefined, { staleTime: 60_000 });
-  return q.data ?? DEFAULT_HOT_CORNERS;
+  const device = useDeviceHotCorners();
+  return device ?? q.data ?? DEFAULT_HOT_CORNERS;
 }
 
 /**

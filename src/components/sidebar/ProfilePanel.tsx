@@ -6,6 +6,7 @@ import {
   ACTION_LABELS, HOT_CORNER_ACTIONS, DEFAULT_HOT_CORNERS,
   type Corner, type HotCornerAction, type HotCornerMap,
 } from '@/lib/hot-corner';
+import { setDeviceHotCorners, useDeviceHotCorners } from '@/lib/hot-corner-client';
 
 /**
  * Level-2 "Profile" panel — account summary + account actions. Theme + Settings
@@ -75,8 +76,20 @@ function HotCornersSettings() {
     onSettled: () => utils.hotCorners.get.invalidate(),
   });
 
-  const map = q.data ?? DEFAULT_HOT_CORNERS;
-  const update = (corner: Corner, action: HotCornerAction) => set.mutate({ ...map, [corner]: action });
+  const accountMap = q.data ?? DEFAULT_HOT_CORNERS;
+  // Per-device override (localStorage) — wins over the account map here only.
+  const deviceMap = useDeviceHotCorners();
+  const scope: 'account' | 'device' = deviceMap ? 'device' : 'account';
+  const map = deviceMap ?? accountMap;
+  const update = (corner: Corner, action: HotCornerAction) => {
+    if (deviceMap) setDeviceHotCorners({ ...deviceMap, [corner]: action });
+    else set.mutate({ ...accountMap, [corner]: action });
+  };
+  const setScope = (next: 'account' | 'device') => {
+    if (next === scope) return;
+    // Start the device map from what's in effect now, so switching changes nothing until edited.
+    setDeviceHotCorners(next === 'device' ? { ...accountMap } : null);
+  };
 
   return (
     <div className="px-3 py-2">
@@ -85,8 +98,27 @@ function HotCornersSettings() {
         <span className="text-sm text-zinc-300 flex-1">Hot corners</span>
       </div>
       <p className="text-[11px] text-zinc-500 ml-[1.9rem] mb-2 leading-relaxed">
-        Fling the cursor into a screen corner to run an action. Synced to your account.
+        Fling the cursor into a screen corner to run an action.
       </p>
+      <div role="radiogroup" aria-label="Hot corner scope"
+           className="ml-[1.9rem] mb-2 inline-flex rounded-md border border-zinc-700 p-0.5 text-[11px]">
+        {([['account', 'All my devices'], ['device', 'This device only']] as const).map(([v, label]) => (
+          <button
+            key={v}
+            role="radio"
+            aria-checked={scope === v}
+            onClick={() => setScope(v)}
+            className={`px-2 py-0.5 rounded transition ${scope === v ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {scope === 'device' && (
+        <p className="text-[11px] text-amber-300/80 ml-[1.9rem] mb-2 leading-relaxed">
+          This device ignores your account&apos;s corners. Switch back to &ldquo;All my devices&rdquo; to follow them again.
+        </p>
+      )}
       {/* 2×2 grid mirroring the screen corners. */}
       <div className="ml-[1.9rem] grid grid-cols-2 gap-1.5">
         {CORNER_ORDER.map((corner) => (
