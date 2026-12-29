@@ -15,6 +15,7 @@ import { configRouter } from './config';
 import { externalSourceRouter } from './externalSource';
 import { hotCornersRouter } from './hotCorners';
 import { shortcutsRouter } from './shortcuts';
+import { devReportRouter } from './devReport';
 
 export const appRouter = router({
   media: mediaRouter,
@@ -33,6 +34,7 @@ export const appRouter = router({
   config: configRouter,
   hotCorners: hotCornersRouter,
   shortcuts: shortcutsRouter,
+  devReport: devReportRouter,
 });
 
 export type AppRouter = typeof appRouter;

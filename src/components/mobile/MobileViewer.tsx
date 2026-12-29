@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaItemDto } from '@/components/MediaGrid';
 import { LiteVideo } from './LiteVideo';
 import { MobileTagsSheet } from './MobileTagsSheet';
+import { MobileReportSheet } from './MobileReportSheet';
+import { useCurrentUser } from '@/lib/current-user';
 import { trpc } from '@/lib/trpc-client';
 import { useSyncEvent } from '@/lib/sync';
 
@@ -152,6 +154,10 @@ export function MobileViewer({
   useSyncEvent('item.tag.changed', (e) => {
     if (item && e.uuid === item.uuid) void tUtils.media.listTags.invalidate({ uuid: item.uuid, librarySlug: lib });
   });
+  // Report to dev (admin): the item it was opened on rides along as context.
+  const { user } = useCurrentUser();
+  const isAdmin = user?.role === 'admin';
+  const [reportItem, setReportItem] = useState<{ uuid: string; filename: string } | null>(null);
   // The item the sheet was opened on — tags always land there, and the sheet
   // closes if the viewer moves on. A running slideshow pauses while it's open.
   const [tagTarget, setTagTarget] = useState<{ uuid: string; librarySlug: string; resume: boolean } | null>(null);
@@ -397,14 +403,26 @@ export function MobileViewer({
                       bg-gradient-to-b from-black/70 to-transparent
                       flex items-center justify-between`}
         >
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
-                       text-zinc-100 flex items-center justify-center"
-          >
-            <CloseIcon />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              aria-label="Close"
+              className="w-14 h-14 rounded-full bg-black/40 backdrop-blur
+                         text-zinc-100 flex items-center justify-center"
+            >
+              <CloseIcon />
+            </button>
+            {isAdmin && (
+              <button
+                onClick={() => setReportItem({ uuid: item.uuid, filename: item.filename })}
+                aria-label="Report to dev"
+                className="w-11 h-11 rounded-full bg-black/30 backdrop-blur
+                           text-zinc-300 flex items-center justify-center"
+              >
+                <FlagIcon />
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-3">
             {canSlideshow && onToggleSlideshow && (
@@ -527,6 +545,13 @@ export function MobileViewer({
           </div>
         ))}
       </div>
+      {reportItem && (
+        <MobileReportSheet
+          item={reportItem}
+          viewer={[slideshow && 'slideshow', playAll && 'play all'].filter(Boolean).join(' · ') || null}
+          onClose={() => setReportItem(null)}
+        />
+      )}
       {tagTarget && (
         <MobileTagsSheet
           kind={item.kind === 'video' ? 'video' : 'photo'}
@@ -543,6 +568,14 @@ export function MobileViewer({
         />
       )}
     </div>
+  );
+}
+
+function FlagIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+      <path d="M3.5 14V2.5M3.5 2.5h8l-1.8 3 1.8 3h-8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useCurrentUser } from '@/lib/current-user';
 import { UploadAssetsCard } from '@/components/admin/UploadAssetsCard';
+import { MobileReportSheet } from './MobileReportSheet';
 
 /**
  * Mobile account menu — the round initial button in the header opens a bottom
@@ -14,6 +15,7 @@ export function MobileAccountButton() {
   const { user } = useCurrentUser();
   const [open, setOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   if (!user) return null;
 
   const isAdmin = user.role === 'admin';
@@ -63,6 +65,10 @@ export function MobileAccountButton() {
                     onClick={() => { setOpen(false); setUploadOpen(true); }}
                   />
                   <SheetItem label="Admin panel" href="/admin" />
+                  <SheetItem
+                    label="Report to dev"
+                    onClick={() => { setOpen(false); setReportOpen(true); }}
+                  />
                 </>
               )}
               <SheetItem label="Sign out / switch profile" onClick={signOut} danger />
@@ -70,6 +76,8 @@ export function MobileAccountButton() {
           </div>
         </>
       )}
+
+      {reportOpen && <MobileReportSheet onClose={() => setReportOpen(false)} />}
 
       {uploadOpen && (
         <div className="fixed inset-0 z-50 bg-zinc-950 flex flex-col">
