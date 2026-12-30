@@ -126,9 +126,9 @@ function bestCrop(big: Gray, small: Gray): number {
 }
 
 /**
- * One video frame as raw 96×96 grayscale. Straight to rawvideo (no JPEG step):
- * the shared extractFrame's MJPEG encode rejects limited-range YUV sources,
- * which silently failed the comparison for some h264 files.
+ * One video frame as raw 96×96 grayscale, straight to rawvideo: no JPEG
+ * encode/decode round trip, so it's cheaper than extractFrame. Returns null
+ * when there's no frame at that time (e.g. a truncated download).
  */
 const FRAME_PX = 96;
 function grabGrayFrame(file: string, sec: number): Promise<Gray | null> {

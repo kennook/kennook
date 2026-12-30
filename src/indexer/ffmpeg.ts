@@ -82,6 +82,14 @@ export async function extractFrame(
           .split('\n').map((l) => l.trim())
           .filter((l) => l && !/^(ffmpeg version|built with|configuration:|lib(av|sw))/.test(l))
           .slice(-3).join(' — ');
+        // No frame decoded at that time (seek past the real data — typically an
+        // interrupted download whose header still claims the full length).
+        // ffmpeg then fails to open the encoder with a misleading message about
+        // "non full-range YUV", so say what actually happened.
+        if (!chunks.length && /Error while opening encoder|received no packets/.test(Buffer.concat(errChunks).toString('utf8'))) {
+          reject(new Error(`no video frame at ${timestampSeconds.toFixed(1)}s (file may be incomplete or shorter than its header says)`));
+          return;
+        }
         reject(new Error(`ffmpeg frame extraction failed (code ${code}): ${detail || 'no error output'}`));
       }
     });
