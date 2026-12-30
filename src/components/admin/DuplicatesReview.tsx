@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 
 /**
@@ -71,6 +70,94 @@ const fmtShift = (ms: number) => {
   return `Timelines offset: bookmarks move ${s > 0 ? '+' : '−'}${Math.abs(s)}s on the keeper`;
 };
 
+interface ScanJob {
+  id: number;
+  command: string;
+  librarySlug: string | null;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
+  finishedAt: number | null;
+  progress: { current?: number; total?: number; label?: string } | null;
+}
+
+/**
+ * The latest "Find duplicates" job for this library, wherever it was started
+ * (here or Storage → Duplicates step). Polls every 2 s while it's queued or
+ * running, every 15 s otherwise; calls onFinished when a run completes or
+ * finds more duplicates.
+ */
+function useScanJob(librarySlug: string | null, onFinished: () => void) {
+  const [job, setJob] = useState<ScanJob | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const prevActive = useRef(false);
+  const prevFound = useRef<string | undefined>(undefined);
+  const finishedRef = useRef(onFinished);
+  useEffect(() => { finishedRef.current = onFinished; }, [onFinished]);
+
+  useEffect(() => {
+    if (!librarySlug) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      let active = prevActive.current;
+      try {
+        const res = await fetch('/api/admin/jobs', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json() as { jobs: ScanJob[] };
+          const latest = data.jobs.find((j) => j.command === 'dedupe:scan' && j.librarySlug === librarySlug) ?? null;
+          if (stop) return;
+          setJob(latest);
+          active = !!latest && (latest.status === 'queued' || latest.status === 'running');
+          // Refresh when a run ends, and as new duplicates turn up mid-scan.
+          const found = latest?.progress?.label;
+          if ((prevActive.current && !active) || (active && prevFound.current !== undefined && found !== prevFound.current)) {
+            finishedRef.current();
+          }
+          prevFound.current = found;
+          prevActive.current = active;
+        }
+      } catch { /* retry on the next tick */ }
+      if (!stop) timer = setTimeout(poll, active ? 2000 : 15000);
+    };
+    void poll();
+    return () => { stop = true; if (timer) clearTimeout(timer); };
+  }, [librarySlug, nonce]);
+
+  const poke = useCallback(() => setNonce((n) => n + 1), []);
+  return { job, poke };
+}
+
+function ScanStatus({ job, unchecked, onCancel }: { job: ScanJob | null; unchecked: number | null; onCancel: (id: number) => void }) {
+  const active = job && (job.status === 'queued' || job.status === 'running');
+  if (active) {
+    const cur = job.progress?.current ?? 0;
+    const total = job.progress?.total ?? 0;
+    const pct = total ? Math.min(100, Math.round((cur / total) * 100)) : 0;
+    return (
+      <div className="flex items-center gap-3 min-w-[320px]">
+        <div className="flex-1">
+          <div className="flex justify-between text-xs text-zinc-400 mb-1">
+            <span>{job.status === 'queued' ? 'Waiting for other jobs to finish…' : `Checking ${cur.toLocaleString()} of ${total.toLocaleString()}`}</span>
+            <span>{job.progress?.label ?? ''}</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+            <div className="h-full bg-sky-500 transition-[width] duration-500" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+        <button onClick={() => onCancel(job.id)} className="text-xs text-zinc-400 hover:text-zinc-200">Stop</button>
+      </div>
+    );
+  }
+  const when = job?.finishedAt ? new Date(job.finishedAt).toLocaleString() : null;
+  return (
+    <span className="text-sm text-zinc-400">
+      {job?.status === 'failed' && <span className="text-rose-300">Last scan failed{when ? ` (${when})` : ''}. </span>}
+      {job?.status === 'canceled' && <>Last scan stopped{when ? ` (${when})` : ''}. </>}
+      {job?.status === 'completed' && when && <>Last scan {when}. </>}
+      {unchecked != null && (unchecked > 0 ? `${unchecked.toLocaleString()} items not checked yet.` : 'Every item has been checked.')}
+    </span>
+  );
+}
+
 export function DuplicatesReview() {
   const libs = trpc.library.list.useQuery();
   const current = trpc.library.current.useQuery();
@@ -79,7 +166,7 @@ export function DuplicatesReview() {
   const [tab, setTab] = useState<Match>('same');
   const [limit, setLimit] = useState(20);
   const [notice, setNotice] = useState<{ text: string; undo?: number[] } | null>(null);
-  const [scanState, setScanState] = useState<'idle' | 'starting' | 'started' | 'error'>('idle');
+  const [scanState, setScanState] = useState<'idle' | 'starting' | 'error'>('idle');
   const [bulk, setBulk] = useState<'idle' | 'confirm' | 'running'>('idle');
 
   const utils = trpc.useUtils();
@@ -95,6 +182,11 @@ export function DuplicatesReview() {
   const merge = trpc.dupes.merge.useMutation({ onSuccess: refresh });
   const dismiss = trpc.dupes.dismiss.useMutation({ onSuccess: refresh });
   const undo = trpc.dupes.undo.useMutation({ onSuccess: refresh });
+  const { job: scanJob, poke } = useScanJob(librarySlug, refresh);
+  const scanning = !!scanJob && (scanJob.status === 'queued' || scanJob.status === 'running');
+  const cancelScan = async (id: number) => {
+    try { await fetch(`/api/admin/jobs/${id}/cancel`, { method: 'POST' }); } finally { poke(); }
+  };
 
   useEffect(() => { setLimit(20); setBulk('idle'); }, [tab, librarySlug]);
 
@@ -106,10 +198,11 @@ export function DuplicatesReview() {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ command: 'dedupe:scan', args: { library: librarySlug } }),
       });
-      setScanState(res.ok ? 'started' : 'error');
+      setScanState(res.ok ? 'idle' : 'error');
     } catch {
       setScanState('error');
     }
+    poke();
   };
 
   const doMerge = async (keeper: string, drops: string[]) => {
@@ -154,18 +247,14 @@ export function DuplicatesReview() {
         </label>
         <button
           onClick={startScan}
-          disabled={!librarySlug || scanState === 'starting'}
+          disabled={!librarySlug || scanState === 'starting' || scanning}
           className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-sm disabled:opacity-50"
         >
           Find duplicates
         </button>
-        <span className="text-sm text-zinc-400">
-          {scanState === 'started' && <>Scan started; follow it under <Link className="underline" href="/admin/storage">Storage</Link>, then refresh here.</>}
-          {scanState === 'error' && <span className="text-rose-300">Couldn&apos;t start the scan.</span>}
-          {scanState === 'idle' && s && (s.unchecked > 0
-            ? `${s.unchecked.toLocaleString()} items not checked yet.`
-            : 'Every item has been checked.')}
-        </span>
+        {scanState === 'error'
+          ? <span className="text-sm text-rose-300">Couldn&apos;t start the scan.</span>
+          : <ScanStatus job={scanJob} unchecked={s?.unchecked ?? null} onCancel={cancelScan} />}
       </div>
 
       {notice && (

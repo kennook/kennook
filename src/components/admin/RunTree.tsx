@@ -38,6 +38,7 @@ const GROUPS: Group[] = [
     label: 'Enrich', runCommand: 'enrich:all',
     steps: ['enrich:text', 'enrich:video-text', 'enrich:transcript', 'enrich:transcript-tags', 'enrich:scrub', 'enrich:faces', 'enrich:sensitive', 'enrich:people'],
   },
+  { label: 'Duplicates', runCommand: 'dedupe:scan', steps: ['dedupe:scan'] },
 ];
 // Commands whose pipeline includes an indexer pass need the drive's root path.
 const NEEDS_PATH = new Set(['indexer', 'setup']);
@@ -48,6 +49,7 @@ const SHORT: Record<string, string> = {
   'enrich:text': 'Text (VLM)', 'enrich:video-text': 'Video text (OCR)', 'enrich:transcript': 'Transcript',
   'enrich:transcript-tags': 'Transcript tags', 'enrich:scrub': 'Scrub previews',
   'enrich:faces': 'Faces', 'enrich:sensitive': 'Sensitive', 'enrich:people': 'People (cluster)',
+  'dedupe:scan': 'Find duplicates',
 };
 
 // One-line "what does this do" blurbs — surfaced under each step so the pipeline
@@ -66,6 +68,7 @@ const DESC: Record<string, string> = {
   'enrich:faces': 'Detects faces + embeddings (required before People).',
   'enrich:sensitive': 'Scores each photo for NSFW / violence.',
   'enrich:people': 'Clusters detected faces into people across libraries.',
+  'dedupe:scan': 'Flags photos and videos stored twice. Review in Admin → Duplicates.',
 };
 
 // ─── Persisted layout ────────────────────────────────────────────────────────

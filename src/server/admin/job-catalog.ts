@@ -288,7 +288,7 @@ export const JOB_CATALOG: JobDefinition[] = [
     script: null,
     compose: true,
     label: 'Setup — Full pipeline',
-    description: 'indexer → backfill:all → enrich:all. Use this on a brand-new library.',
+    description: 'indexer → backfill:all → enrich:all → find duplicates. Use this on a brand-new library.',
     category: 'aggregate',
     longRunning: true,
     options: [
@@ -380,6 +380,7 @@ export const AGGREGATE_STEPS: Record<string, string[]> = {
     'backfill:vectors', 'backfill:previews', 'backfill:views',
     'enrich:text', 'enrich:video-text', 'enrich:transcript', 'enrich:transcript-tags',
     'enrich:scrub', 'enrich:faces', 'enrich:sensitive', 'enrich:people',
+    'dedupe:scan',
   ],
 };
 
