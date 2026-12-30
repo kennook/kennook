@@ -108,6 +108,33 @@ export const JOB_CATALOG: JobDefinition[] = [
     ],
   },
   {
+    id: 'health:check',
+    speed: 'medium', secPerItem: 1,
+    script: 'src/indexer/video-health.ts',
+    label: 'Check video health',
+    description: "Find out why videos won't play: damaged, incomplete, unsupported or missing. Read-only; see Admin → Video health.",
+    category: 'backfill',
+    concurrencyGroup: 'io',
+    options: [
+      { flag: 'library', type: 'library', label: 'Library' },
+      { flag: 'scope', type: 'text', label: 'Scope', help: 'failed (default) | unchecked | all', placeholder: 'failed' },
+      { flag: 'ids', type: 'text', label: 'Item ids', help: 'Comma-separated; overrides scope' },
+    ],
+  },
+  {
+    id: 'health:repair',
+    speed: 'slow', secPerItem: 60,
+    script: 'src/indexer/video-repair.ts',
+    label: 'Repair videos',
+    description: 'Rewrap incomplete videos losslessly or re-encode damaged ones. Originals are kept in .kennook-originals on the same drive.',
+    category: 'system',
+    concurrencyGroup: 'compute',
+    options: [
+      { flag: 'library', type: 'library', label: 'Library' },
+      { flag: 'ids', type: 'text', label: 'Item ids', help: 'Comma-separated', required: true },
+    ],
+  },
+  {
     id: 'dedupe:scan',
     speed: 'medium', secPerItem: 0.05,
     script: 'src/indexer/dedupe.ts',
@@ -316,7 +343,7 @@ export const JOB_CATALOG: JobDefinition[] = [
 // drive-scoped. The per-drive Run menu passes `storage`; this injects the flag
 // so the route validates it and the runner emits `--storage`.
 export const DRIVE_SCOPED_COMMANDS = new Set([
-  'dedupe:scan', 'backfill:vectors', 'backfill:previews', 'backfill:views',
+  'dedupe:scan', 'health:check', 'backfill:vectors', 'backfill:previews', 'backfill:views',
   'enrich:text', 'enrich:video-text', 'enrich:transcript', 'enrich:transcript-tags',
   'enrich:scrub', 'enrich:faces', 'enrich:sensitive',
 ]);

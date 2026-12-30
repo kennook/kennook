@@ -8,6 +8,7 @@ import { floatArrayToBuffer } from '@/ai/embeddings';
 import { embedTextOffThread } from '@/ai/embed-client';
 import type { Context } from '@/server/trpc';
 import { publishToUser, publishToAll } from '@/server/sync-broker';
+import { triagePlaybackFailure } from '@/server/video-health/triage';
 import { getConfigValue } from '@/server/app-config';
 import { NSFW_THRESHOLD, VIOLENCE_THRESHOLD } from '@/lib/sensitive-thresholds';
 import { getLibraryBySlug } from '@/server/libraries';
@@ -1285,14 +1286,17 @@ export const mediaRouter = router({
       const slug = input.librarySlug ?? ctx.library.slug;
       const sqlite = getRawSqlite(slug);
       const item = sqlite.prepare(
-        'SELECT id, fail_count FROM media_items WHERE uuid = ? AND deleted_at IS NULL',
-      ).get(input.uuid) as { id: number; fail_count: number } | undefined;
+        'SELECT id, kind, fail_count, health_status FROM media_items WHERE uuid = ? AND deleted_at IS NULL',
+      ).get(input.uuid) as { id: number; kind: string; fail_count: number; health_status: string | null } | undefined;
       // Already gone (purged or excluded) — nothing to count.
       if (!item) return { count: 0, autoExcluded: false };
 
       const count = (item.fail_count ?? 0) + 1;
       const now = Date.now();
-      const autoExcluded = count >= AUTO_EXCLUDE_FAILS;
+      // A file the health check found playable keeps its place: the failures
+      // were transient (network, restart, cold drive). It shows up under
+      // Admin → Video health instead of silently disappearing.
+      const autoExcluded = count >= AUTO_EXCLUDE_FAILS && item.health_status !== 'ok';
       sqlite.prepare(
         `UPDATE media_items
             SET fail_count = ?, ${autoExcluded ? 'deleted_at = ?, ' : ''}updated_at = ?
@@ -1309,6 +1313,8 @@ export const mediaRouter = router({
           event: { type: 'item.excluded', librarySlug: slug, uuid: input.uuid },
         });
       }
+      // Work out why in the background (and exclude at once if unrecoverable).
+      if (!autoExcluded && item.kind === 'video') triagePlaybackFailure(slug, item.id);
       return { count, autoExcluded };
     }),
 

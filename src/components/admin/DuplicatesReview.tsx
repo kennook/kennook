@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
+import { useAdminJob, type AdminJobLite } from './useAdminJob';
 
 /**
  * Admin → Duplicates. Review groups found by the "Find duplicates" job and
@@ -71,63 +72,7 @@ const fmtShift = (ms: number) => {
   return `Timelines offset: bookmarks move ${s > 0 ? '+' : '−'}${Math.abs(s)}s on the keeper`;
 };
 
-interface ScanJob {
-  id: number;
-  command: string;
-  librarySlug: string | null;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
-  finishedAt: number | null;
-  progress: { current?: number; total?: number; label?: string } | null;
-}
-
-/**
- * The latest "Find duplicates" job for this library, wherever it was started
- * (here or Storage → Duplicates step). Polls every 2 s while it's queued or
- * running, every 15 s otherwise; calls onFinished when a run completes or
- * finds more duplicates.
- */
-function useScanJob(librarySlug: string | null, onFinished: () => void) {
-  const [job, setJob] = useState<ScanJob | null>(null);
-  const [nonce, setNonce] = useState(0);
-  const prevActive = useRef(false);
-  const prevFound = useRef<string | undefined>(undefined);
-  const finishedRef = useRef(onFinished);
-  useEffect(() => { finishedRef.current = onFinished; }, [onFinished]);
-
-  useEffect(() => {
-    if (!librarySlug) return;
-    let stop = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const poll = async () => {
-      let active = prevActive.current;
-      try {
-        const res = await fetch('/api/admin/jobs', { cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json() as { jobs: ScanJob[] };
-          const latest = data.jobs.find((j) => j.command === 'dedupe:scan' && j.librarySlug === librarySlug) ?? null;
-          if (stop) return;
-          setJob(latest);
-          active = !!latest && (latest.status === 'queued' || latest.status === 'running');
-          // Refresh when a run ends, and as new duplicates turn up mid-scan.
-          const found = latest?.progress?.label;
-          if ((prevActive.current && !active) || (active && prevFound.current !== undefined && found !== prevFound.current)) {
-            finishedRef.current();
-          }
-          prevFound.current = found;
-          prevActive.current = active;
-        }
-      } catch { /* retry on the next tick */ }
-      if (!stop) timer = setTimeout(poll, active ? 2000 : 15000);
-    };
-    void poll();
-    return () => { stop = true; if (timer) clearTimeout(timer); };
-  }, [librarySlug, nonce]);
-
-  const poke = useCallback(() => setNonce((n) => n + 1), []);
-  return { job, poke };
-}
-
-function ScanStatus({ job, unchecked, onCancel }: { job: ScanJob | null; unchecked: number | null; onCancel: (id: number) => void }) {
+function ScanStatus({ job, unchecked, onCancel }: { job: AdminJobLite | null; unchecked: number | null; onCancel: (id: number) => void }) {
   const active = job && (job.status === 'queued' || job.status === 'running');
   if (active) {
     const cur = job.progress?.current ?? 0;
@@ -188,7 +133,7 @@ export function DuplicatesReview() {
   const undo = trpc.dupes.undo.useMutation({ onSuccess: refresh });
   const mergeAllMut = trpc.dupes.mergeAll.useMutation({ onSuccess: refresh });
   const undoManyMut = trpc.dupes.undoMany.useMutation({ onSuccess: refresh });
-  const { job: scanJob, poke } = useScanJob(librarySlug, refresh);
+  const { job: scanJob, poke } = useAdminJob('dedupe:scan', librarySlug, refresh);
   const scanning = !!scanJob && (scanJob.status === 'queued' || scanJob.status === 'running');
   const cancelScan = async (id: number) => {
     try { await fetch(`/api/admin/jobs/${id}/cancel`, { method: 'POST' }); } finally { poke(); }

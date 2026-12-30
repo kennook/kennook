@@ -18,6 +18,8 @@
     "indexer": "tsx src/indexer/index.ts",
     "backfill:vectors": "tsx src/indexer/backfill-embeddings.ts",
     "dedupe:scan": "tsx src/indexer/dedupe.ts",
+    "health:check": "tsx src/indexer/video-health.ts",
+    "health:repair": "tsx src/indexer/video-repair.ts",
     "backfill:previews": "tsx src/indexer/backfill-previews.ts",
     "backfill:views": "tsx src/indexer/backfill-views.ts",
     "backfill:all": "tsx src/indexer/run-sequence.ts backfill:vectors,backfill:previews,backfill:views",

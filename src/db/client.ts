@@ -74,7 +74,7 @@ export function ensureLibraryUser(sqlite: ReturnType<typeof getRawSqlite>, userI
 
 // Versioned migrations. Each step bumps PRAGMA user_version after running so
 // it's idempotent. To add a new migration: append a new branch, bump LATEST.
-const LATEST_SCHEMA_VERSION = 35;
+const LATEST_SCHEMA_VERSION = 36;
 
 function applyMigrations(sqlite: DatabaseSync) {
   // Try/catch column additions are kept around for DBs created before we
@@ -815,6 +815,33 @@ function applyMigrations(sqlite: DatabaseSync) {
       );
     `);
     version = 35;
+  }
+
+  // ── v36: video health (see src/server/video-health/). Why a video won't
+  // play — damaged stream, incomplete download, unsupported codec, missing
+  // file — plus a repair log so a repaired file can be swapped back for its
+  // original (kept under <drive>/.kennook-originals/).
+  if (version < 36) {
+    for (const stmt of [
+      'ALTER TABLE media_items ADD COLUMN health_status TEXT',
+      'ALTER TABLE media_items ADD COLUMN health_detail TEXT',
+      'ALTER TABLE media_items ADD COLUMN health_checked_at INTEGER',
+    ]) {
+      try { sqlite.exec(stmt); } catch { /* column exists */ }
+    }
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS media_items_health_idx ON media_items(health_status);
+      CREATE TABLE IF NOT EXISTS media_repairs (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        mode          TEXT NOT NULL CHECK(mode IN ('remux','reencode')),
+        backup_path   TEXT NOT NULL,
+        prev_json     TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        restored_at   INTEGER
+      );
+    `);
+    version = 36;
   }
 
   if (version !== LATEST_SCHEMA_VERSION) {
