@@ -30,6 +30,7 @@ interface Item {
   views: number;
 }
 interface Pair { a: string; b: string; match: Match; reason: string; distance: number; offsetMs: number | null }
+interface Choice { keeper: string; skip: string[]; tab: Match }
 interface Group { key: string; suggestedKeeper: string; items: Item[]; pairs: Pair[] }
 
 function shiftBetween(pairs: Pair[], from: string, to: string): number | null {
@@ -168,6 +169,9 @@ export function DuplicatesReview() {
   const [notice, setNotice] = useState<{ text: string; undo?: number[] } | null>(null);
   const [scanState, setScanState] = useState<'idle' | 'starting' | 'error'>('idle');
   const [bulk, setBulk] = useState<'idle' | 'confirm' | 'running'>('idle');
+  // Per-group choices made on screen (Keep radio / Skip), keyed by group key.
+  // "Merge all" sends these; untouched groups use the suggested keeper.
+  const [choices, setChoices] = useState<Record<string, Choice>>({});
 
   const utils = trpc.useUtils();
   const enabled = !!librarySlug;
@@ -182,6 +186,8 @@ export function DuplicatesReview() {
   const merge = trpc.dupes.merge.useMutation({ onSuccess: refresh });
   const dismiss = trpc.dupes.dismiss.useMutation({ onSuccess: refresh });
   const undo = trpc.dupes.undo.useMutation({ onSuccess: refresh });
+  const mergeAllMut = trpc.dupes.mergeAll.useMutation({ onSuccess: refresh });
+  const undoManyMut = trpc.dupes.undoMany.useMutation({ onSuccess: refresh });
   const { job: scanJob, poke } = useScanJob(librarySlug, refresh);
   const scanning = !!scanJob && (scanJob.status === 'queued' || scanJob.status === 'running');
   const cancelScan = async (id: number) => {
@@ -189,6 +195,7 @@ export function DuplicatesReview() {
   };
 
   useEffect(() => { setLimit(20); setBulk('idle'); }, [tab, librarySlug]);
+  useEffect(() => { setChoices({}); }, [librarySlug]);
 
   const startScan = async () => {
     if (!librarySlug) return;
@@ -210,23 +217,25 @@ export function DuplicatesReview() {
     return r.merged.map((m) => m.mergeId);
   };
 
-  const mergeAllShown = async () => {
-    const list = (groups.data?.groups ?? []) as Group[];
+  const mergeAll = async () => {
     setBulk('running');
-    const ids: number[] = [];
     try {
-      for (const g of list) {
-        ids.push(...await doMerge(g.suggestedKeeper, g.items.map((i) => i.uuid).filter((u) => u !== g.suggestedKeeper)));
-      }
-      setNotice({ text: `Merged ${list.length} groups.`, undo: ids });
+      const sent = Object.values(choices)
+        .filter((c) => c.tab === tab)
+        .map((c) => ({ keeperUuid: c.keeper, skipUuids: c.skip }));
+      const r = await mergeAllMut.mutateAsync({ librarySlug: librarySlug!, match: tab, choices: sent });
+      setChoices((all) => Object.fromEntries(Object.entries(all).filter(([, c]) => c.tab !== tab)));
+      setNotice({ text: `Merged ${r.groups} group${r.groups === 1 ? '' : 's'} (${r.items} duplicate${r.items === 1 ? '' : 's'} hidden).`, undo: r.mergeIds });
+    } catch (e) {
+      setNotice({ text: `Merge all failed: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
       setBulk('idle');
     }
   };
 
   const undoMany = async (ids: number[]) => {
-    for (const id of ids) await undo.mutateAsync({ librarySlug: librarySlug!, mergeId: id });
-    setNotice({ text: `Undid ${ids.length} merge${ids.length === 1 ? '' : 's'}.` });
+    const r = await undoManyMut.mutateAsync({ librarySlug: librarySlug!, mergeIds: ids });
+    setNotice({ text: `Undid ${r.undone} merge${r.undone === 1 ? '' : 's'}.` });
   };
 
   const s = summary.data;
@@ -280,23 +289,15 @@ export function DuplicatesReview() {
             {s && <span className="ml-1.5 text-zinc-500">{m === 'same' ? s.same : s.likely}</span>}
           </button>
         ))}
-        {tab === 'same' && list.length > 1 && (
-          <div className="ml-auto flex items-center gap-2 pb-1">
-            {bulk === 'confirm' ? (
-              <>
-                <span className="text-sm text-zinc-300">Merge all {list.length} groups shown into their suggested keeper?</span>
-                <button onClick={mergeAllShown} className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-sm">Merge {list.length}</button>
-                <button onClick={() => setBulk('idle')} className="px-2 py-1 text-sm text-zinc-400">Cancel</button>
-              </>
-            ) : (
-              <button
-                onClick={() => setBulk('confirm')}
-                disabled={bulk === 'running'}
-                className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 disabled:opacity-50"
-              >
-                {bulk === 'running' ? 'Merging…' : `Merge all ${list.length} shown`}
-              </button>
-            )}
+        {list.length > 0 && (
+          <div className="ml-auto pb-1">
+            <button
+              onClick={() => setBulk('confirm')}
+              disabled={bulk === 'running'}
+              className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 disabled:opacity-50"
+            >
+              {bulk === 'running' ? 'Merging…' : `Merge all ${(groups.data?.total ?? list.length).toLocaleString()}`}
+            </button>
           </div>
         )}
       </div>
@@ -318,6 +319,13 @@ export function DuplicatesReview() {
           <GroupCard
             key={g.key}
             group={g}
+            choice={choices[g.key]}
+            onChoice={(c) => setChoices((all) => {
+              const next = { ...all };
+              if (c.keeper === g.suggestedKeeper && c.skip.length === 0) delete next[g.key];
+              else next[g.key] = { ...c, tab };
+              return next;
+            })}
             librarySlug={librarySlug!}
             busy={merge.isPending || dismiss.isPending || bulk === 'running'}
             onMerge={async (keeper, drops) => {
@@ -355,19 +363,36 @@ export function DuplicatesReview() {
           </ul>
         </details>
       )}
+      {bulk === 'confirm' && (
+        <ConfirmMergeAll
+          tab={tab}
+          total={groups.data?.total ?? list.length}
+          adjusted={Object.values(choices).filter((c) => c.tab === tab).length}
+          onCancel={() => setBulk('idle')}
+          onConfirm={() => void mergeAll()}
+        />
+      )}
     </div>
   );
 }
 
-function GroupCard({ group, librarySlug, busy, onMerge, onDismiss }: {
+function GroupCard({ group, choice, onChoice, librarySlug, busy, onMerge, onDismiss }: {
   group: Group;
+  choice: Choice | undefined;
+  onChoice: (c: { keeper: string; skip: string[] }) => void;
   librarySlug: string;
   busy: boolean;
   onMerge: (keeper: string, drops: string[]) => Promise<void>;
   onDismiss: (only?: string) => void;
 }) {
-  const [keeper, setKeeper] = useState(group.suggestedKeeper);
-  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const keeper = choice?.keeper ?? group.suggestedKeeper;
+  const excluded = new Set(choice?.skip ?? []);
+  const setKeeper = (k: string) => onChoice({ keeper: k, skip: [...excluded].filter((u) => u !== k) });
+  const toggleSkip = (u: string) => {
+    const n = new Set(excluded);
+    if (n.has(u)) n.delete(u); else n.add(u);
+    onChoice({ keeper, skip: [...n] });
+  };
   const drops = group.items.map((i) => i.uuid).filter((u) => u !== keeper && !excluded.has(u));
   const reasons = useMemo(() => [...new Set(group.pairs.map((p) => p.reason))].join(', '), [group.pairs]);
 
@@ -412,7 +437,7 @@ function GroupCard({ group, librarySlug, busy, onMerge, onDismiss }: {
                   </label>
                   {!isKeeper && (
                     <button
-                      onClick={() => setExcluded((s) => { const n = new Set(s); if (n.has(it.uuid)) n.delete(it.uuid); else n.add(it.uuid); return n; })}
+                      onClick={() => toggleSkip(it.uuid)}
                       className="text-zinc-400 hover:text-zinc-200"
                     >
                       {off ? 'Include' : 'Skip'}
@@ -468,5 +493,56 @@ function Preview({ item, librarySlug }: { item: Item; librarySlug: string }) {
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={thumb} alt="" loading="lazy" className="w-full h-full object-contain" />
     </button>
+  );
+}
+
+function ConfirmMergeAll({ tab, total, adjusted, onCancel, onConfirm }: {
+  tab: Match;
+  total: number;
+  adjusted: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="merge-all-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-xl bg-zinc-900 ring-1 ring-zinc-700 p-5 space-y-4"
+      >
+        <h2 id="merge-all-title" className="text-lg font-semibold text-zinc-100">
+          Merge all {total.toLocaleString()} group{total === 1 ? '' : 's'}?
+        </h2>
+        <ul className="text-sm text-zinc-300 space-y-1.5 list-disc pl-5">
+          <li>
+            {adjusted > 0
+              ? <>{adjusted} group{adjusted === 1 ? '' : 's'} use{adjusted === 1 ? 's' : ''} the copy you picked; the other {Math.max(0, total - adjusted).toLocaleString()} use the suggested best copy.</>
+              : <>Each group keeps its suggested best copy (highest resolution, then bitrate and size).</>}
+          </li>
+          <li>Tags, bookmarks, likes, views, climax and trim move onto the copy kept; the others are hidden.</li>
+          <li>Files stay on disk. You can undo the whole batch right after, or one at a time under Recent merges.</li>
+          {tab === 'likely' && (
+            <li className="text-amber-300">These weren&apos;t confirmed pixel by pixel. Some may be different shots; consider reviewing them first.</li>
+          )}
+        </ul>
+        <div className="flex justify-end gap-2 pt-1">
+          <button onClick={onCancel} className="px-3 py-1.5 rounded text-sm text-zinc-300 hover:bg-zinc-800">Cancel</button>
+          <button
+            onClick={onConfirm}
+            autoFocus
+            className={`px-3 py-1.5 rounded text-sm text-white ${tab === 'likely' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-700 hover:bg-emerald-600'}`}
+          >
+            Merge {total.toLocaleString()}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

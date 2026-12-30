@@ -127,6 +127,20 @@ function suggestKeeper(items: ItemInfo[]): ItemInfo {
 
 const lib = z.object({ librarySlug: z.string() });
 
+/** Open groups for one tab, closest matches first. */
+function tabGroups(sqlite: ReturnType<typeof getRawSqlite>, match: 'same' | 'likely') {
+  return groupPairs(openPairs(sqlite))
+    .filter((g) => (match === 'same') === g.pairs.every((p) => p.match === 'same'))
+    .sort((a, b) => Math.min(...a.pairs.map((p) => p.distance)) - Math.min(...b.pairs.map((p) => p.distance)));
+}
+
+type ItemRefRow = { id: number; uuid: string; trim_start_ms: number | null; trim_end_ms: number | null };
+const refById = (sqlite: ReturnType<typeof getRawSqlite>, id: number) => sqlite.prepare(
+  'SELECT id, uuid, trim_start_ms, trim_end_ms FROM media_items WHERE id = ? AND deleted_at IS NULL',
+).get(id) as ItemRefRow | undefined;
+
+const KEEPER_EVENTS = ['item.tag.changed', 'item.bookmark.changed', 'item.climax.changed', 'item.trim.changed'] as const;
+
 export const dupesRouter = router({
   summary: adminProcedure.input(lib).query(({ input }) => {
     const sqlite = getRawSqlite(input.librarySlug);
@@ -144,9 +158,7 @@ export const dupesRouter = router({
     .input(lib.extend({ match: z.enum(['same', 'likely']), limit: z.number().int().min(1).max(100).default(20) }))
     .query(({ input }) => {
       const sqlite = getRawSqlite(input.librarySlug);
-      const groups = groupPairs(openPairs(sqlite))
-        .filter((g) => (input.match === 'same') === g.pairs.every((p) => p.match === 'same'))
-        .sort((a, b) => Math.min(...a.pairs.map((p) => p.distance)) - Math.min(...b.pairs.map((p) => p.distance)));
+      const groups = tabGroups(sqlite, input.match);
       return {
         total: groups.length,
         groups: groups.slice(0, input.limit).map((g) => {
@@ -221,6 +233,64 @@ export const dupesRouter = router({
           .run(p.a_id, p.b_id).changes);
       }
       return { dismissed: n };
+    }),
+
+  /**
+   * Merge every open group in a tab. Groups the admin adjusted on screen pass
+   * their chosen keeper + skipped items; every other group uses the suggested
+   * best copy. Returns all merge ids so the batch can be undone together.
+   */
+  mergeAll: adminProcedure
+    .input(lib.extend({
+      match: z.enum(['same', 'likely']),
+      choices: z.array(z.object({ keeperUuid: z.string(), skipUuids: z.array(z.string()).max(100) })).max(2000).default([]),
+    }))
+    .mutation(({ input, ctx }) => {
+      const slug = input.librarySlug;
+      const sqlite = getRawSqlite(slug);
+      const groups = tabGroups(sqlite, input.match);
+      const pairs = groups.flatMap((g) => g.pairs);
+      const mergeIds: number[] = [];
+      let groupsMerged = 0;
+      for (const g of groups) {
+        const items = itemInfo(sqlite, g.ids);
+        const byUuid = new Map(items.map((i) => [i.uuid, i]));
+        const choice = input.choices.find((c) => byUuid.has(c.keeperUuid));
+        const keeper = choice ? byUuid.get(choice.keeperUuid)! : suggestKeeper(items);
+        const skip = new Set(choice?.skipUuids ?? []);
+        let any = false;
+        for (const it of items) {
+          if (it.id === keeper.id || skip.has(it.uuid)) continue;
+          const k = refById(sqlite, keeper.id);
+          const d = refById(sqlite, it.id);
+          if (!k || !d) continue;
+          mergeIds.push(mergeInto(sqlite, slug, k, d, shiftBetween(pairs, d.id, k.id), ctx.userId));
+          publishToAll({ sessionId: ctx.sessionId, event: { type: 'item.excluded', librarySlug: slug, uuid: d.uuid } });
+          any = true;
+        }
+        if (any) {
+          groupsMerged++;
+          for (const type of KEEPER_EVENTS) publishToAll({ sessionId: ctx.sessionId, event: { type, librarySlug: slug, uuid: keeper.uuid } });
+        }
+      }
+      return { groups: groupsMerged, items: mergeIds.length, mergeIds };
+    }),
+
+  /** Undo several merges (e.g. a whole "Merge all" batch), newest first. */
+  undoMany: adminProcedure
+    .input(lib.extend({ mergeIds: z.array(z.number().int()).min(1).max(20000) }))
+    .mutation(({ input, ctx }) => {
+      const slug = input.librarySlug;
+      const sqlite = getRawSqlite(slug);
+      let undone = 0;
+      for (const id of [...input.mergeIds].sort((a, b) => b - a)) {
+        try {
+          const { keeperUuid } = undoMerge(sqlite, slug, id);
+          undone++;
+          for (const type of KEEPER_EVENTS) publishToAll({ sessionId: ctx.sessionId, event: { type, librarySlug: slug, uuid: keeperUuid } });
+        } catch { /* already undone */ }
+      }
+      return { undone };
     }),
 
   recentMerges: adminProcedure.input(lib).query(({ input }) => {
