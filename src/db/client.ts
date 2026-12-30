@@ -74,7 +74,7 @@ export function ensureLibraryUser(sqlite: ReturnType<typeof getRawSqlite>, userI
 
 // Versioned migrations. Each step bumps PRAGMA user_version after running so
 // it's idempotent. To add a new migration: append a new branch, bump LATEST.
-const LATEST_SCHEMA_VERSION = 34;
+const LATEST_SCHEMA_VERSION = 35;
 
 function applyMigrations(sqlite: DatabaseSync) {
   // Try/catch column additions are kept around for DBs created before we
@@ -776,6 +776,45 @@ function applyMigrations(sqlite: DatabaseSync) {
       throw e;
     }
     version = 34;
+  }
+
+  // ── v35: near-duplicate detection (see src/server/dedupe/). Exact byte
+  // duplicates are already skipped at index time (sha256); these catch the
+  // same content re-encoded, resized, cropped or renamed. Pairs are stored
+  // a_id < b_id; offset_ms maps a's timeline onto b's (t_b = t_a + offset_ms;
+  // NULL = couldn't align). media_dedupe_checked makes scans incremental.
+  // media_merges keeps an undo record per merged item.
+  if (version < 35) {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS media_duplicates (
+        a_id       INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        b_id       INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        match      TEXT NOT NULL CHECK(match IN ('same','likely')),
+        reason     TEXT NOT NULL,
+        distance   REAL NOT NULL,
+        offset_ms  INTEGER,
+        status     TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','dismissed','merged')),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (a_id, b_id)
+      );
+      CREATE INDEX IF NOT EXISTS media_duplicates_b_idx ON media_duplicates(b_id);
+      CREATE INDEX IF NOT EXISTS media_duplicates_status_idx ON media_duplicates(status);
+      CREATE TABLE IF NOT EXISTS media_dedupe_checked (
+        media_item_id INTEGER PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+        checked_at    INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS media_merges (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        keeper_id  INTEGER NOT NULL,
+        dropped_id INTEGER NOT NULL,
+        offset_ms  INTEGER,
+        undo       TEXT NOT NULL,
+        created_by INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        undone_at  INTEGER
+      );
+    `);
+    version = 35;
   }
 
   if (version !== LATEST_SCHEMA_VERSION) {

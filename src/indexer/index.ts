@@ -18,6 +18,7 @@ import { emitProgress } from './progress';
 import { buildStorageRouter, relativeMediaPath, isPathUnder, type StorageRouter } from '@/server/storage';
 import { absoluteIgnoredPaths } from '@/server/storage-browse';
 import { IMAGE_EXTS, VIDEO_EXTS, kindForExt } from './media-extensions';
+import { checkItem, FingerprintCache } from '@/server/dedupe/core';
 
 const DEFAULT_USER_ID = 1;
 
@@ -409,7 +410,24 @@ async function processOne(ctx: PipelineCtx, librarySlug: string, router: Storage
     .run(BigInt(mediaId), floatArrayToBuffer(embedding));
 
   recordSeen(); // remember this path so re-scans skip it without hashing
+
+  // Near-duplicate check (re-encoded/resized/cropped copies of something
+  // already here). Only flags for review in Admin → Duplicates; never blocks
+  // or fails indexing.
+  try {
+    const n = await checkItem(sqlite, mediaId, dedupeCache(sqlite));
+    if (n) console.log(`≈ ${ctx.filename}: looks like a duplicate of ${n} item${n === 1 ? '' : 's'} (see Admin → Duplicates)`);
+  } catch { /* best-effort */ }
+
   return { status: 'indexed' as const, id: mediaId, uuid };
+}
+
+// One fingerprint cache per library DB for the whole run.
+const dedupeCaches = new WeakMap<object, FingerprintCache>();
+function dedupeCache(sqlite: Parameters<typeof checkItem>[0]): FingerprintCache {
+  let c = dedupeCaches.get(sqlite);
+  if (!c) { c = new FingerprintCache(sqlite); dedupeCaches.set(sqlite, c); }
+  return c;
 }
 
 // ─── Run modes ────────────────────────────────────────────────────────────

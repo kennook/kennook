@@ -37,6 +37,9 @@ export function pendingCounts(sqlite: Sqlite, storageId?: number | null): Record
     'backfill:previews': one(`SELECT COUNT(*) AS n FROM media_items
       WHERE kind='photo' AND (preview_path IS NULL OR preview_path='') AND deleted_at IS NULL${sc}`),
     'backfill:views': 0, // fast bookkeeping pass; not worth a count
+    'dedupe:scan': one(`SELECT COUNT(*) AS n FROM media_items
+      WHERE embedding_status='indexed' AND kind IN ('photo','video') AND deleted_at IS NULL
+        AND id NOT IN (SELECT media_item_id FROM media_dedupe_checked)${sc}`),
     'enrich:people': 0,  // one-shot clustering over all faces
   };
 }
@@ -108,6 +111,7 @@ export function buildEstimates(sqlite: Sqlite, storageId?: number | null): Actio
     'backfill:vectors', 'backfill:previews', 'backfill:views',
     'enrich:text', 'enrich:video-text', 'enrich:transcript', 'enrich:transcript-tags',
     'enrich:scrub', 'enrich:faces', 'enrich:sensitive', 'enrich:people',
+    'dedupe:scan',
   ]) {
     const e = single(c);
     if (e) out.push(e);

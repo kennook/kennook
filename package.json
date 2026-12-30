@@ -17,6 +17,7 @@
     "lint": "eslint .",
     "indexer": "tsx src/indexer/index.ts",
     "backfill:vectors": "tsx src/indexer/backfill-embeddings.ts",
+    "dedupe:scan": "tsx src/indexer/dedupe.ts",
     "backfill:previews": "tsx src/indexer/backfill-previews.ts",
     "backfill:views": "tsx src/indexer/backfill-views.ts",
     "backfill:all": "tsx src/indexer/run-sequence.ts backfill:vectors,backfill:previews,backfill:views",

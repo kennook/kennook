@@ -19,6 +19,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Storage',       href: '/admin/storage' },
+  { label: 'Duplicates',    href: '/admin/duplicates' },
   { label: 'Configuration', href: '/admin/configuration' },
   { label: 'Shortcuts',     href: '/admin/shortcuts' },
   { label: 'Screensaver',   href: '/admin/settings' },

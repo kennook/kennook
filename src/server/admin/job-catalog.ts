@@ -108,6 +108,19 @@ export const JOB_CATALOG: JobDefinition[] = [
     ],
   },
   {
+    id: 'dedupe:scan',
+    speed: 'medium', secPerItem: 0.05,
+    script: 'src/indexer/dedupe.ts',
+    label: 'Find duplicates',
+    description: 'Find the same photo or video stored more than once (re-encoded, resized, cropped or renamed). Nothing is changed; review and merge in Admin → Duplicates.',
+    category: 'backfill',
+    concurrencyGroup: 'io',
+    options: [
+      { flag: 'library', type: 'library', label: 'Library' },
+      { flag: 'full', type: 'boolean', label: 'Re-check everything', help: 'Also re-check items scanned before' },
+    ],
+  },
+  {
     id: 'backfill:previews',
     speed: 'medium', secPerItem: 0.3,
     concurrencyGroup: 'io',
@@ -303,7 +316,7 @@ export const JOB_CATALOG: JobDefinition[] = [
 // drive-scoped. The per-drive Run menu passes `storage`; this injects the flag
 // so the route validates it and the runner emits `--storage`.
 export const DRIVE_SCOPED_COMMANDS = new Set([
-  'backfill:vectors', 'backfill:previews', 'backfill:views',
+  'dedupe:scan', 'backfill:vectors', 'backfill:previews', 'backfill:views',
   'enrich:text', 'enrich:video-text', 'enrich:transcript', 'enrich:transcript-tags',
   'enrich:scrub', 'enrich:faces', 'enrich:sensitive',
 ]);
@@ -321,6 +334,7 @@ for (const def of JOB_CATALOG) {
 const BACKFILL_STEPS = ['backfill:vectors', 'backfill:previews', 'backfill:views'];
 const STEP_DEPENDS_ON: Record<string, string[]> = {
   'backfill:vectors': ['indexer'],
+  'dedupe:scan': ['indexer', 'backfill:vectors'],
   'backfill:previews': ['indexer'],
   'backfill:views': ['indexer'],
   'enrich:text': ['indexer', ...BACKFILL_STEPS],
