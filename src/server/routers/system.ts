@@ -1,6 +1,7 @@
 import { router, publicProcedure } from '@/server/trpc';
 import { KENNOOK_VERSION, KENNOOK_BUILD_ID } from '@/lib/version';
 import { checkForUpdate, getPendingRestartVersion } from '@/server/system/update';
+import { wakeDisks } from '@/server/disk-wake';
 
 /**
  * System/version info. Read-only and harmless to expose (single-user v0.1,
@@ -23,4 +24,8 @@ export const systemRouter = router({
     version: getPendingRestartVersion(),
     running: KENNOOK_VERSION,
   })),
+
+  /** Someone's using the app: spin up sleeping library drives (throttled per
+   *  drive server-side; see server/disk-wake.ts). Fire-and-forget. */
+  wakeDisks: publicProcedure.mutation(() => wakeDisks()),
 });
