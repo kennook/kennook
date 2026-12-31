@@ -628,11 +628,16 @@ export function VideoPlayer({
     applyMute(next);
   }
 
-  // Keyboard volume: steps of 10%. Stepping up from muted unmutes (and solos
-  // this window), stepping down to 0 mutes — same rules as the slider.
+  // Keyboard volume: steps of 10% from the saved level. Up while muted
+  // unmutes (and solos this window); down while muted just lowers the level
+  // it will unmute at. Reaching 0 mutes — same rules as the slider.
   function stepVolume(delta: number) {
-    const base = muted ? 0 : volume;
-    const v = Math.round(Math.max(0, Math.min(1, base + delta)) * 10) / 10;
+    const v = Math.round(Math.max(0, Math.min(1, volume + delta)) * 10) / 10;
+    if (muted && delta < 0) {
+      setVolume(v);
+      flashHud('mute', `${Math.round(v * 100)}%`);
+      return;
+    }
     changeVolume(v);
     flashHud(v === 0 ? 'mute' : 'unmute', `${Math.round(v * 100)}%`);
   }
