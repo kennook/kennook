@@ -77,6 +77,10 @@ export type SyncEvent =
    *  nothing (everyone just stays muted). No payload — the sender is identified
    *  by the envelope's sessionId, which it skips on echo. */
   | { type: 'audio.unmuted' }
+  /** Video volume LEVEL changed on some window/device (0–1). Every other
+   *  window/device adopts it, so loudness matches everywhere. Persisted
+   *  server-side too, so a device that opens later starts at the same level. */
+  | { type: 'audio.volume'; volume: number }
   /** Build version of the server process this stream is connected to. Sent
    *  in the on-connect snapshot and again on every EventSource reconnect, so
    *  when the prod process restarts onto a new build the client sees the new
@@ -341,7 +345,7 @@ class SyncBroker {
       }
       const data = (await res.json()) as {
         screensaver?: boolean; screensaverOwner?: string | null;
-        audio?: string | null; rev?: string | null;
+        audio?: string | null; volume?: string | null; rev?: string | null;
         config?: string | null; media?: string | null; build?: string;
         version?: string; desktopFp?: string;
       };
@@ -352,6 +356,7 @@ class SyncBroker {
       );
       this.handleScreensaverPoll(data.screensaver, data.screensaverOwner ?? null);
       this.handleAudioPoll(data.audio);
+      this.handleVolumePoll(data.volume);
       this.handleDataRevPoll(data.rev);
       this.handleConfigRevPoll(data.config);
       this.handleMediaRevPoll(data.media);
@@ -463,6 +468,21 @@ class SyncBroker {
     // Tag the relay with the OWNER's session so a same-browser owner tab skips
     // it (stays unmuted) while every other tab mutes.
     this.bc?.postMessage({ sessionId: ownerSession, event });
+  }
+
+  // Volume marker "<ms>:<sessionId>:<level>". Unlike the solo marker, the one
+  // present at load IS adopted (a device opening later starts at the level
+  // last set anywhere); after that, only new markers from other sessions.
+  private lastPolledVolume: string | null | undefined = undefined;
+  private handleVolumePoll(token: string | null | undefined): void {
+    if (token == null || token === this.lastPolledVolume) return;
+    this.lastPolledVolume = token;
+    const [, owner = '', level = ''] = token.split(':');
+    const volume = Number(level);
+    if (owner === SESSION_ID || !Number.isFinite(volume)) return;
+    const event: SyncEvent = { type: 'audio.volume', volume: Math.max(0, Math.min(1, volume)) };
+    this.emitLocal(event);
+    this.bc?.postMessage({ sessionId: owner, event }); // the setter's own tab skips it
   }
 
   // Sidebar data revision. `undefined` = not yet polled (don't refetch on the

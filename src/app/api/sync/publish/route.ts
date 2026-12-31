@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { publishToUser, setScreensaverState, setAudioSolo } from '@/server/sync-broker';
+import { publishToUser, setScreensaverState, setAudioSolo, setAudioVolume } from '@/server/sync-broker';
 import { getSession } from '@/server/auth';
 
 export const runtime = 'nodejs';
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
   // own windows/devices, never other accounts. Screensaver additionally
   // persists under the user's id so a (re)connecting tab syncs to their truth.
   const userId = getSession(req.headers.get('cookie')).userId;
-  const env = payload as { sessionId?: string; event?: { type?: string; open?: boolean; owner?: string } };
+  const env = payload as { sessionId?: string; event?: { type?: string; open?: boolean; owner?: string; volume?: unknown } };
   const evt = env?.event;
   if (evt?.type === 'screensaver' && typeof evt.open === 'boolean') {
     setScreensaverState(userId, evt.open, evt.owner ?? null);
@@ -34,6 +34,10 @@ export async function POST(req: NextRequest) {
     // Persist the solo owner (origin session) so cross-process devices mute via
     // the poll — the in-memory publishToUser below only reaches this process.
     setAudioSolo(userId, `${Date.now()}:${env.sessionId ?? ''}`);
+  } else if (evt?.type === 'audio.volume') {
+    const v = Number(evt.volume);
+    if (!Number.isFinite(v) || v < 0 || v > 1) return new Response('Bad volume', { status: 400 });
+    setAudioVolume(userId, `${Date.now()}:${(env.sessionId ?? '').replace(/:/g, '')}:${Math.round(v * 100) / 100}`);
   }
   publishToUser(userId, payload);
   return new Response(null, { status: 204 });

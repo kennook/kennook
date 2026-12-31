@@ -13,7 +13,7 @@
  */
 
 import { NextRequest } from 'next/server';
-import { getScreensaverState, getScreensaverOwner, getAudioSolo, getDataRev, getConfigRev, getMediaRev } from '@/server/sync-broker';
+import { getScreensaverState, getScreensaverOwner, getAudioSolo, getAudioVolume, getDataRev, getConfigRev, getMediaRev } from '@/server/sync-broker';
 import { getSession } from '@/server/auth';
 import { KENNOOK_BUILD_ID, KENNOOK_VERSION, KENNOOK_DESKTOP_FP } from '@/lib/version';
 
@@ -32,6 +32,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       screensaver: getScreensaverState(userId),
       screensaverOwner: getScreensaverOwner(userId),
       audio: getAudioSolo(userId),
+      volume: getAudioVolume(userId),
       rev: getDataRev(userId),
       config: getConfigRev(),
       media: getMediaRev(),

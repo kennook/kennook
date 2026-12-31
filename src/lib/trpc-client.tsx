@@ -13,6 +13,7 @@ import { ViewedBackfill } from '@/components/ViewedBackfill';
 import { ReloadPrompt } from '@/components/ReloadPrompt';
 import { LanFallback } from '@/components/LanFallback';
 import { DiskWake } from '@/components/DiskWake';
+import { VolumeSync } from '@/lib/volume-sync';
 import { LastPlace } from '@/components/LastPlace';
 import { Suspense } from 'react';
 import { ConnectionGuard, AppErrorBoundary } from '@/components/ConnectionGuard';
@@ -79,6 +80,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
               <LanFallback />
               {/* Spin up sleeping media drives while someone's browsing. */}
               <DiskWake />
+              <VolumeSync />
               {/* Installed app: restore the last filters/search on launch. */}
               <Suspense fallback={null}><LastPlace /></Suspense>
               <AppErrorBoundary>

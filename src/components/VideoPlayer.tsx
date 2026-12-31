@@ -6,7 +6,7 @@ import { useShortcut } from '@/lib/shortcuts';
 import { useHideCornerPredicate } from '@/lib/hot-corner-client';
 import { resumePlayback } from '@/lib/resume-playback';
 import { restoreAudioOwner, writeAudioOwner } from '@/lib/audio-owner';
-import { usePreference } from '@/lib/preferences';
+import { useVideoVolume } from '@/lib/volume-sync';
 import { useSync, useSyncEvent } from '@/lib/sync';
 import { serverReachable } from '@/lib/server-reachable';
 import { flashHud } from '@/lib/action-hud';
@@ -379,7 +379,8 @@ export function VideoPlayer({
   // runs during render → "can't update ActionHud while rendering VideoPlayer").
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
-  const [volume, setVolume] = usePreference('videoVolume');
+  // Level is shared across windows AND devices (src/lib/volume-sync).
+  const [volume, setVolume] = useVideoVolume();
   const [duration, setDuration] = useState<number | null>(null);
   // Scrubber hover → the sprite-sheet frame preview (portaled). Viewport coords.
   const [scrubHover, setScrubHover] = useState<{ x: number; y: number; timeMs: number } | null>(null);
@@ -627,6 +628,15 @@ export function VideoPlayer({
     applyMute(next);
   }
 
+  // Keyboard volume: steps of 10%. Stepping up from muted unmutes (and solos
+  // this window), stepping down to 0 mutes — same rules as the slider.
+  function stepVolume(delta: number) {
+    const base = muted ? 0 : volume;
+    const v = Math.round(Math.max(0, Math.min(1, base + delta)) * 10) / 10;
+    changeVolume(v);
+    flashHud(v === 0 ? 'mute' : 'unmute', `${Math.round(v * 100)}%`);
+  }
+
   function changeVolume(v: number) {
     setVolume(v);
     // Slider doubles as mute: drag to 0 mutes; drag up from 0 unmutes (and
@@ -669,6 +679,8 @@ export function VideoPlayer({
   useShortcut('video.seekBack10',    (e) => { e.preventDefault(); seekBy(-seekStep()); showControls(); });
   useShortcut('video.seekForward10', (e) => { e.preventDefault(); seekBy(seekStep());  showControls(); });
   useShortcut('video.mute',          (e) => { e.preventDefault(); toggleMute();        showControls(); });
+  useShortcut('video.volumeUp',      (e) => { e.preventDefault(); stepVolume(0.1);     showControls(); });
+  useShortcut('video.volumeDown',    (e) => { e.preventDefault(); stepVolume(-0.1);    showControls(); });
   useShortcut('video.jumpToPercent', (e) => {
     if (!/^[0-9]$/.test(e.key)) return;
     jumpToPercent(parseInt(e.key, 10) / 10);

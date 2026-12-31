@@ -107,6 +107,26 @@ export function getAudioSolo(userId: number): string | null {
   return row?.value ?? null;
 }
 
+// Video volume level, as "<serverMs>:<sessionId>:<0–1>". Persisted so devices
+// on the other process (and ones opening later) converge via the state poll.
+const AUDIO_VOLUME_KEY = 'audio.volume';
+
+export function setAudioVolume(userId: number, token: string): void {
+  getUserSqlite().prepare(`
+    INSERT INTO user_settings (user_id, key, value, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (user_id, key) DO UPDATE
+      SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(userId, AUDIO_VOLUME_KEY, token, Date.now());
+}
+
+export function getAudioVolume(userId: number): string | null {
+  const row = getUserSqlite().prepare(
+    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+  ).get(userId, AUDIO_VOLUME_KEY) as { value: string | null } | undefined;
+  return row?.value ?? null;
+}
+
 // Sidebar "data revision" — bumped on any change to the per-user sidebar lists
 // (playlists, saved searches, external sources). Persisted so cross-process
 // devices (which miss the in-memory SSE broadcast) converge via the

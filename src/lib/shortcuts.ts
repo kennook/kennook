@@ -73,6 +73,8 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'video.seekBack10',    label: 'Back 10 seconds',       category: 'video', defaultKeys: ['ArrowLeft'] },
   { id: 'video.seekForward10', label: 'Forward 10 seconds',    category: 'video', defaultKeys: ['ArrowRight'] },
   { id: 'video.mute',          label: 'Mute / unmute',         category: 'video', defaultKeys: ['m', 'M'] },
+  { id: 'video.volumeUp',      label: 'Volume up',             category: 'video', defaultKeys: ['Alt+ArrowUp'], description: 'Video · +10%; the level is shared by all your devices' },
+  { id: 'video.volumeDown',    label: 'Volume down',           category: 'video', defaultKeys: ['Alt+ArrowDown'], description: 'Video · −10%; reaching 0% mutes' },
   { id: 'video.jumpToPercent', label: 'Jump to 0–90%',         category: 'video', defaultKeys: ['0','1','2','3','4','5','6','7','8','9'] },
   { id: 'video.undoSeek',      label: 'Undo last seek',        category: 'video', defaultKeys: ['u', 'U'], description: 'Jumps back to the position before your last seek (up to 5 steps)' },
   { id: 'video.setClimax',       label: 'Set climax here',       category: 'video', defaultKeys: ['x', 'X'], description: 'Video · marks the current moment as your climax (also the ★ button)' },
@@ -269,8 +271,9 @@ function bindingHasModifier(binding: string): boolean {
 /**
  * Match a KeyboardEvent against a binding. A bare binding requires Meta AND
  * Ctrl to be absent — so plain ← (video seek) does NOT also fire on ⌘← (prev
- * item). Shift/Alt are left unconstrained for bare bindings because they're
- * part of producing the character (e.g. "?" is Shift+/). Combos check all four.
+ * item). Shift/Alt are left unconstrained for bare PRINTABLE bindings because
+ * they're part of producing the character (e.g. "?" is Shift+/); named keys
+ * (arrows, Escape…) reject them. Combos check all four.
  */
 export function matchesBinding(e: KeyboardEvent, binding: string): boolean {
   const { key, mods } = parseBinding(binding);
@@ -280,12 +283,13 @@ export function matchesBinding(e: KeyboardEvent, binding: string): boolean {
   if (mods.size > 0) {
     if (e.shiftKey !== mods.has('Shift')) return false;
     if (e.altKey !== mods.has('Alt')) return false;
-  } else if (key.length > 1 && e.shiftKey) {
-    // Bare binding on a NAMED key (ArrowLeft, Escape, …): Shift is a real
-    // modifier there (it doesn't change e.key), so a held Shift must NOT match
-    // — otherwise Shift+ArrowLeft (prev item) would also fire ArrowLeft (seek).
-    // Printable single-char keys are exempt: Shift is part of producing them
-    // (e.g. "?" is Shift+/), so we don't constrain it.
+  } else if (key.length > 1 && (e.shiftKey || e.altKey)) {
+    // Bare binding on a NAMED key (ArrowLeft, Escape, …): Shift and Alt are
+    // real modifiers there (they don't change e.key), so holding one must NOT
+    // match — otherwise Shift+ArrowLeft (prev item) would also fire ArrowLeft
+    // (seek), and ⌥↑ (volume) would also fire ↑ (prev item).
+    // Printable single-char keys are exempt: Shift/Alt are part of producing
+    // them (e.g. "?" is Shift+/), so we don't constrain them.
     return false;
   }
   return true;
