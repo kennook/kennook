@@ -140,6 +140,7 @@ export function MobileApp() {
     minLikes: url.minLikes ?? undefined,
     likesBy: url.likesBy ?? undefined,
     watched: url.watched ?? undefined,
+    hasClimax: url.hasClimax || undefined,
     person: url.person ?? undefined,
     sort: url.sort ?? undefined,
     // Seeded-random order when shuffle is on (overrides sort, server-side).
@@ -195,6 +196,7 @@ export function MobileApp() {
   const activeFilterCount =
     (url.kind !== null ? 1 : 0) +
     (url.watched !== null ? 1 : 0) +
+    (url.hasClimax ? 1 : 0) +
     (url.quality !== null ? 1 : 0) +
     (url.orientation !== null ? 1 : 0) +
     (url.minLikes !== null ? 1 : 0) +
@@ -797,6 +799,7 @@ export function MobileApp() {
             sort: url.sort,
             kind: url.kind,
             watched: url.watched,
+            hasClimax: url.hasClimax,
             minLikes: url.minLikes,
             likesBy: url.likesBy,
             quality: url.quality,

@@ -523,6 +523,7 @@ function HomeContent() {
     minLikes: url.minLikes ?? undefined,
     likesBy: url.likesBy ?? undefined,
     excludeDisliked: url.excludeDisliked || undefined,
+    hasClimax: url.hasClimax || undefined,
     watched: url.watched ?? undefined,
     person: url.person ?? undefined,
     sensitive: url.sensitive ?? undefined,
@@ -629,6 +630,13 @@ function HomeContent() {
         onRemove: () => url.set({ excludeDisliked: false }),
       });
     }
+    if (url.hasClimax) {
+      out.push({
+        key: 'hasClimax',
+        label: 'Has climax',
+        onRemove: () => url.set({ hasClimax: false }),
+      });
+    }
     if (url.watched) {
       out.push({
         key: 'watched',
@@ -676,6 +684,7 @@ function HomeContent() {
       minLikes: null,
       likesBy: null,
       excludeDisliked: false,
+      hasClimax: false,
       watched: null,
       person: null,
       sensitive: null,
@@ -1284,6 +1293,8 @@ function HomeContent() {
               onLikesByChange={(v) => url.set({ likesBy: v })}
               excludeDisliked={url.excludeDisliked}
               onExcludeDislikedChange={(v) => url.set({ excludeDisliked: v })}
+              hasClimax={url.hasClimax}
+              onHasClimaxChange={(v) => url.set({ hasClimax: v })}
               watched={url.watched}
               onWatchedChange={(v) => url.set({ watched: v })}
               sensitive={url.sensitive}

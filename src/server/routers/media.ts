@@ -129,6 +129,8 @@ const filterShape = z.object({
   likesBy: z.enum(['mine', 'everyone']).optional(),
   /** Drop items THIS user disliked (the mutually-exclusive -1 rating). */
   excludeDisliked: z.boolean().optional(),
+  /** Only videos THIS user has marked a climax on (media_climax is per-user). */
+  hasClimax: z.boolean().optional(),
   watched: watchedSchema,
   /** UUID of a person (from `people`) — limits results to items where at
    *  least one detected face belongs to this person. */
@@ -365,6 +367,14 @@ function buildFilterClauses(filters: MediaFilters, ctx: Context): FilterClauses 
         AND ml.count >= ?
     )`);
     params.push(ctx.userId, filters.minLikes);
+  }
+
+  if (filters.hasClimax) {
+    where.push(`EXISTS (
+      SELECT 1 FROM media_climax mc
+      WHERE mc.media_item_id = m.id AND mc.user_id = ?
+    )`);
+    params.push(ctx.userId);
   }
 
   if (filters.excludeDisliked) {

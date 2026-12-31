@@ -81,7 +81,7 @@ export function SavedSearchesSection() {
   const payload = useMemo<SearchPayload>(() => searchPayloadOf(url), [
     url.query, url.kind, url.orientation, url.quality, url.cameraMake, url.storage,
     url.year, url.tags, url.mentioned, url.minLikes, url.likesBy, url.watched, url.sensitive, url.sort,
-    url.shuffle, url.excludeDisliked,
+    url.shuffle, url.excludeDisliked, url.hasClimax,
   ]);
 
   const hasSaveableState = Object.keys(payload).length > 0;

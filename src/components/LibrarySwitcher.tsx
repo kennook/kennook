@@ -110,6 +110,8 @@ export function LibrarySwitcher({
       mentioned: [],
       minLikes: null,
       likesBy: null,
+      excludeDisliked: false,
+      hasClimax: false,
       watched: null,
       sensitive: null,
       item: null,

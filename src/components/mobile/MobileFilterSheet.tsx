@@ -26,6 +26,8 @@ export interface MobileFilterValues {
   sort: SortKey | null;
   kind: Kind | null;
   watched: Watched | null;
+  /** Only videos this user marked a climax on. */
+  hasClimax: boolean;
   minLikes: number | null;
   /** Whose ratings minLikes reads: null = mine, 'everyone' = community average. */
   likesBy: 'everyone' | null;
@@ -81,7 +83,7 @@ const LIKES_OPTIONS: LikesOption[] = [
 export function MobileFilterSheet({
   facets, relevanceMode, values, activeCount, set, onClose,
 }: Props) {
-  const { sort, kind, watched, minLikes, likesBy, quality, orientation, tags, mentioned } = values;
+  const { sort, kind, watched, hasClimax, minLikes, likesBy, quality, orientation, tags, mentioned } = values;
   const everyone = likesBy === 'everyone';
 
   const toggleTag = (t: string) =>
@@ -92,7 +94,7 @@ export function MobileFilterSheet({
   // "Clear all" leaves sort alone (it's not a filter) and leaves person/query,
   // which are cleared from their own surfaces. One url.set → one history write.
   const clearAll = () =>
-    set({ kind: null, watched: null, minLikes: null, likesBy: null, quality: null, orientation: null, tags: [], mentioned: [] });
+    set({ kind: null, watched: null, hasClimax: false, minLikes: null, likesBy: null, quality: null, orientation: null, tags: [], mentioned: [] });
 
   // Sort's effective selection: an explicit sort wins; else relevance in search,
   // else Newest in browse.
@@ -155,6 +157,16 @@ export function MobileFilterSheet({
                 <Seg active={watched === null} onClick={() => set({ watched: null })} label="All" />
                 <Seg active={watched === 'unwatched'} onClick={() => set({ watched: 'unwatched' })} label="Unwatched" tone="amber" />
                 <Seg active={watched === 'watched'} onClick={() => set({ watched: 'watched' })} label="Watched" tone="emerald" />
+              </div>
+            </div>
+          </Group>
+
+          {/* Climax */}
+          <Group title="Climax">
+            <div className="px-4">
+              <div className="flex rounded-lg ring-1 ring-zinc-800 overflow-hidden">
+                <Seg active={!hasClimax} onClick={() => set({ hasClimax: false })} label="All" />
+                <Seg active={hasClimax} onClick={() => set({ hasClimax: true })} label="Has climax" tone="amber" />
               </div>
             </div>
           </Group>

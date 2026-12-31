@@ -20,6 +20,8 @@ export interface SearchPayload {
   likesBy?: string | null;
   /** "Exclude dislikes" toggle (stored only when on). */
   excludeDisliked?: boolean;
+  /** "Has climax" toggle (stored only when on). */
+  hasClimax?: boolean;
   watched?: string | null;
   sensitive?: string | null;
   sort?: string | null;
@@ -32,7 +34,7 @@ export interface SearchPayload {
 // their order — apply restores them verbatim, so a match is exact.
 const PAYLOAD_FIELDS = [
   'query', 'kind', 'orientation', 'quality', 'cameraMake', 'storage', 'year',
-  'tags', 'mentioned', 'minLikes', 'likesBy', 'excludeDisliked', 'watched', 'sensitive', 'sort', 'shuffle',
+  'tags', 'mentioned', 'minLikes', 'likesBy', 'excludeDisliked', 'hasClimax', 'watched', 'sensitive', 'sort', 'shuffle',
 ] as const;
 
 /** Canonical string for a search payload — only meaningful (non-empty) keys, in
@@ -64,6 +66,7 @@ export function searchPayloadOf(url: PageState): SearchPayload {
   if (url.minLikes != null) p.minLikes = url.minLikes;
   if (url.minLikes != null && url.likesBy != null) p.likesBy = url.likesBy;
   if (url.excludeDisliked) p.excludeDisliked = true;
+  if (url.hasClimax) p.hasClimax = true;
   if (url.watched != null) p.watched = url.watched;
   if (url.sensitive != null) p.sensitive = url.sensitive;
   if (url.sort != null) p.sort = url.sort;
@@ -82,7 +85,7 @@ export function applySearchPatch(search: Record<string, unknown>): Partial<PageS
   return {
     query: '', kind: null, orientation: null, quality: null, cameraMake: null,
     storage: null, year: null, tags: [], mentioned: [], minLikes: null, likesBy: null,
-    excludeDisliked: false, watched: null, sensitive: null, sort: null, shuffle: null, shuffleAnchor: null,
+    excludeDisliked: false, hasClimax: false, watched: null, sensitive: null, sort: null, shuffle: null, shuffleAnchor: null,
     similar: null, playlist: null, person: null,
     ...(rest as Partial<PageState>),
     ...(shuffle ? { shuffle: Math.floor(Math.random() * 2_000_000_000) } : {}),
