@@ -24,6 +24,12 @@
  * that has used the LAN address before.
  *
  * Escape hatch for testing the relay from home: add `?via=relay` (sticks for the tab).
+ *
+ * Installed home-screen app (standalone display mode): no automatic hop. The
+ * installed app is bound to the origin it was installed from, so navigating to
+ * `local.<vanity>` leaves its scope and iOS/Android re-open the page in an
+ * in-app browser with a URL bar and toolbar, which defeats installing it. It
+ * stays on the relay, which works from anywhere.
  */
 import { useEffect, useState } from 'react';
 import {
@@ -73,6 +79,12 @@ async function tryLocal(): Promise<void> {
   location.replace(hopUrl(url, 'remote'));
 }
 
+function isInstalledApp(): boolean {
+  return window.matchMedia?.('(display-mode: standalone)').matches
+    || window.matchMedia?.('(display-mode: fullscreen)').matches
+    || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
 function isRelayHost(host: string): boolean {
   return !isLocalHost(host) && host !== 'localhost' && !/^[\d.]+$/.test(host) && !host.startsWith('[');
 }
@@ -103,6 +115,8 @@ export function LocalSwitch() {
         localStorage.setItem(FELL_BACK_AT_KEY, String(Date.now()));
       } catch { /* best effort */ }
     }
+
+    if (isInstalledApp()) return;
 
     try {
       if (new URLSearchParams(location.search).get('via') === 'relay') sessionStorage.setItem(STAY_KEY, '1');
