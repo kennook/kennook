@@ -666,6 +666,19 @@ export function VideoPlayer({
   // keeps the familiar 10s and very short clips still move by at least a second.
   const seekStep = () => stepSeconds(videoRef.current?.duration ?? duration);
 
+  // Step through the 10% marks. Previous gets a little slack (1.5%) so a press
+  // shortly after landing on a mark, while it plays on, goes to the one
+  // before instead of back to the same mark.
+  function stepTenth(dir: 1 | -1) {
+    const video = videoRef.current;
+    if (!video || !video.duration) return;
+    const at = (video.currentTime / video.duration) * 10;
+    const mark = dir > 0 ? Math.floor(at + 0.001) + 1 : Math.ceil(at - 0.15) - 1;
+    const tenth = Math.max(0, Math.min(9, mark));
+    jumpToPercent(tenth / 10);
+    flashHud(dir > 0 ? 'next' : 'prev', `${tenth * 10}%`);
+  }
+
   function jumpToPercent(p: number) {
     const video = videoRef.current;
     if (!video || !video.duration) return;
@@ -686,6 +699,8 @@ export function VideoPlayer({
     jumpToPercent(parseInt(e.key, 10) / 10);
     showControls();
   });
+  useShortcut('video.nextTenth', (e) => { e.preventDefault(); stepTenth(1);  showControls(); });
+  useShortcut('video.prevTenth', (e) => { e.preventDefault(); stepTenth(-1); showControls(); });
   useShortcut('video.undoSeek', (e) => { e.preventDefault(); undoSeek(); showControls(); });
   // Retry the failed source. Only armed while the error panel is up. Skip when a
   // modal is open (e.g. the exclude confirm) so Enter confirms THAT, not both.

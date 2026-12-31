@@ -76,6 +76,8 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'video.volumeUp',      label: 'Volume up',             category: 'video', defaultKeys: ['Alt+ArrowUp'], description: 'Video · +10%; the level is shared by all your devices' },
   { id: 'video.volumeDown',    label: 'Volume down',           category: 'video', defaultKeys: ['Alt+ArrowDown'], description: 'Video · −10%; reaching 0% mutes' },
   { id: 'video.jumpToPercent', label: 'Jump to 0–90%',         category: 'video', defaultKeys: ['0','1','2','3','4','5','6','7','8','9'] },
+  { id: 'video.nextTenth',     label: 'Next 10% mark',         category: 'video', defaultKeys: ['Alt+ArrowRight'], description: 'Video · steps forward through 10%, 20%, … 90%' },
+  { id: 'video.prevTenth',     label: 'Previous 10% mark',     category: 'video', defaultKeys: ['Alt+ArrowLeft'], description: 'Video · steps back through the 10% marks (press again right after to keep going)' },
   { id: 'video.undoSeek',      label: 'Undo last seek',        category: 'video', defaultKeys: ['u', 'U'], description: 'Jumps back to the position before your last seek (up to 5 steps)' },
   { id: 'video.setClimax',       label: 'Set climax here',       category: 'video', defaultKeys: ['x', 'X'], description: 'Video · marks the current moment as your climax (also the ★ button)' },
   { id: 'video.jumpClimax',      label: 'Jump to climax',        category: 'video', defaultKeys: ['g'], description: 'Video · seeks THIS screen to your climax mark and plays' },
