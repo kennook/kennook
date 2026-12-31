@@ -38,6 +38,11 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
+  // Lay the page out under the status bar / home indicator. Required by the
+  // installed iOS app's black-translucent status bar: without it iOS shifts the
+  // whole page down by the status-bar height, cutting off bottom sheets (the
+  // profile menu). The mobile tree pads with env(safe-area-inset-*) throughout.
+  viewportFit: 'cover',
   themeColor: '#1A1815',
 };
 

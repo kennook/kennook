@@ -87,6 +87,9 @@ function adaptHttp2(req, res) {
   // a Web Headers object (used by Route Handlers) rejects.
   const clean = Object.create(null);
   for (const k in req.headers) if (k.charCodeAt(0) !== 58 /* ':' */) clean[k] = req.headers[k];
+  // HTTP/2 carries the host in :authority, not Host. Keep it as `host` so
+  // anything reading the Host header (per-host manifest / app name) sees it.
+  if (!clean.host && req.headers[':authority']) clean.host = req.headers[':authority'];
   Object.defineProperty(req, 'headers', { value: clean, configurable: true, writable: true });
   Object.defineProperty(req, 'method', { value: method, configurable: true, writable: true });
   Object.defineProperty(req, 'url', { value: url, configurable: true, writable: true });
