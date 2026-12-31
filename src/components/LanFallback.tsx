@@ -24,12 +24,16 @@
  *      silent; a restart starts answering within a second or two;
  *   5. the net-hop loop guard allows another hop.
  *
+ * Not in the installed phone app ("KenNook Local", isPinnedApp): hopping would
+ * leave the app's origin and reopen it in an in-app browser. There the
+ * ConnectionGuard overlay explains that the Local app needs home Wi-Fi.
+ *
  * Network-change signals (`online`, Network Information `change`) nudge the
  * heartbeat to re-check immediately instead of waiting out its backoff.
  */
 import { useEffect } from 'react';
 import { useConnection, useSync } from '@/lib/sync';
-import { hopAllowed, hopUrl, isLocalHost, remoteOriginFor } from '@/lib/net-hop';
+import { hopAllowed, hopUrl, isLocalHost, isPinnedApp, remoteOriginFor } from '@/lib/net-hop';
 
 const GRACE_MS = 5_000;
 const CHECK_MS = 5_000;
@@ -79,7 +83,7 @@ export function LanFallback(): null {
   }, [sync]);
 
   useEffect(() => {
-    if (status !== 'unreachable' || !isLocalHost()) return;
+    if (status !== 'unreachable' || !isLocalHost() || isPinnedApp()) return;
     let cancelled = false;
     let timer: number | undefined;
 

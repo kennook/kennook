@@ -4,6 +4,7 @@ import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnection, useSync } from '@/lib/sync';
 import { reloadNeed } from '@/lib/reload-policy';
+import { isLocalHost, isPinnedApp } from '@/lib/net-hop';
 
 /**
  * A single, consistent "the server is unreachable" experience.
@@ -128,10 +129,20 @@ export function ConnectionGuard() {
         ) : (
           <>
             <h1 className="text-lg font-semibold text-neutral-100">Reconnecting…</h1>
-            <p className="text-sm leading-relaxed text-neutral-400">
-              KenNook can’t reach your library right now. This usually means the
-              server is restarting — it’ll pick back up automatically.
-            </p>
+            {isLocalHost() && isPinnedApp() ? (
+              // The installed "KenNook Local" app never switches to the remote
+              // address on its own (see isPinnedApp), so say what to do.
+              <p className="text-sm leading-relaxed text-neutral-400">
+                KenNook Local only works on your home network. If you’re away,
+                open the regular KenNook app instead. If you’re home, the server
+                may be restarting — this will pick back up automatically.
+              </p>
+            ) : (
+              <p className="text-sm leading-relaxed text-neutral-400">
+                KenNook can’t reach your library right now. This usually means the
+                server is restarting — it’ll pick back up automatically.
+              </p>
+            )}
             <div className="flex flex-col items-center gap-3">
               <span className="text-xs tabular-nums text-neutral-500">
                 Disconnected for {fmtElapsed(elapsed)} · retrying…

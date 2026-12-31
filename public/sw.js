@@ -14,6 +14,11 @@
  * The fallback's hop counting mirrors src/lib/net-hop.ts (kn.hop in
  * sessionStorage, kn_from/kn_hop URL params, MAX 3 hops per 10 minutes) so a
  * flapping network can't bounce the tab back and forth forever.
+ *
+ * In the installed phone app ("KenNook Local" — mirrors isPinnedApp in
+ * net-hop.ts) it never hops: that would leave the app's origin and reopen it
+ * in an in-app browser. It says the Local app needs home Wi-Fi and keeps
+ * retrying the LAN instead.
  */
 
 const NAV_TIMEOUT_MS = 8000;
@@ -91,6 +96,9 @@ const FALLBACK_HTML = `<!doctype html>
   var remote = 'https://' + location.hostname.replace(/^local\\./, '');
   var $ = function (id) { return document.getElementById(id); };
   var timer;
+  var mm = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
+  var pinned = (mm('(display-mode: standalone)') || mm('(display-mode: fullscreen)') || navigator.standalone === true)
+    && mm('(hover: none) and (pointer: coarse)');
 
   function hop() {
     try {
@@ -145,6 +153,11 @@ const FALLBACK_HTML = `<!doctype html>
       }
       streak++;
       if (!firstGoneAt) firstGoneAt = Date.now();
+      if (pinned) {
+        show('Not on your home network', 'KenNook Local only works on your home Wi-Fi. If you’re away, open the regular KenNook app instead.', 'Retrying every few seconds…', false);
+        later();
+        return;
+      }
       if (streak < GONE_STREAK || Date.now() - firstGoneAt < MIN_GONE_MS) {
         show('Checking your connection…', 'Can’t reach your library on this network yet. Giving it a few more seconds before switching to the remote connection.', '', true);
         later();

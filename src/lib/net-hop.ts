@@ -88,3 +88,23 @@ export function msSinceHop(): number | null {
   const h = readHop();
   return h ? Date.now() - h.at : null;
 }
+
+/**
+ * True when this page is the INSTALLED home-screen app on a phone or tablet.
+ * No automatic local ⇄ remote hop happens there, in either direction: an
+ * installed app is bound to the origin it was installed from, and navigating to
+ * the other address makes iOS/Android reopen the page in an in-app browser
+ * with a URL bar and toolbar. Instead there are two apps: "KenNook Local"
+ * (installed from local.<vanity>) and "KenNook" (installed from <vanity>), and
+ * the person opens whichever fits where they are.
+ *
+ * Desktop installed apps (wall screens) keep auto-switching as before.
+ * Mirrored by the inline script in public/sw.js.
+ */
+export function isPinnedApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const standalone = window.matchMedia?.('(display-mode: standalone)').matches
+    || window.matchMedia?.('(display-mode: fullscreen)').matches
+    || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return standalone && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
+}
