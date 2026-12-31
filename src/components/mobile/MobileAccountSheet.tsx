@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useCurrentUser } from '@/lib/current-user';
 import { UploadAssetsCard } from '@/components/admin/UploadAssetsCard';
 import { MobileReportSheet } from './MobileReportSheet';
@@ -10,7 +11,16 @@ import { MobileReportSheet } from './MobileReportSheet';
  * sheet with who's signed in, admin shortcuts (Upload, Admin panel) and Sign
  * out / switch profile. Exists because an installed (home-screen) app has no
  * URL bar, so /admin and /login were unreachable from a phone.
+ *
+ * The sheets render through a portal to <body>: the button lives in the header,
+ * whose backdrop-blur makes it the containing block for `position: fixed`
+ * descendants, so an in-place sheet anchored to the header's bottom and opened
+ * upward off the top of the screen.
  */
+function ToBody({ children }: { children: ReactNode }) {
+  return typeof document === 'undefined' ? null : createPortal(children, document.body);
+}
+
 export function MobileAccountButton() {
   const { user } = useCurrentUser();
   const [open, setOpen] = useState(false);
@@ -41,7 +51,7 @@ export function MobileAccountButton() {
       </button>
 
       {open && (
-        <>
+        <ToBody>
           <button onClick={() => setOpen(false)} aria-label="Close" className="fixed inset-0 z-40 bg-black/70" />
           <div className="fixed bottom-0 inset-x-0 z-50 bg-zinc-900 rounded-t-2xl border-t border-zinc-800
                           pb-[max(env(safe-area-inset-bottom),0.5rem)]">
@@ -91,12 +101,13 @@ export function MobileAccountButton() {
               </button>
             </div>
           </div>
-        </>
+        </ToBody>
       )}
 
-      {reportOpen && <MobileReportSheet onClose={() => setReportOpen(false)} />}
+      {reportOpen && <ToBody><MobileReportSheet onClose={() => setReportOpen(false)} /></ToBody>}
 
       {uploadOpen && (
+        <ToBody>
         <div className="fixed inset-0 z-50 bg-zinc-950 flex flex-col">
           <header className="flex items-center gap-2 px-3 pb-2 pt-[max(env(safe-area-inset-top),0.5rem)]
                              border-b border-zinc-900">
@@ -112,6 +123,7 @@ export function MobileAccountButton() {
             <UploadAssetsCard />
           </div>
         </div>
+        </ToBody>
       )}
     </>
   );
