@@ -52,10 +52,19 @@ export function MobileAccountButton() {
               <span className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-base font-semibold">
                 {initial}
               </span>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[15px] font-medium text-zinc-100 truncate">{user.name}</div>
                 <div className="text-xs text-zinc-500">{isAdmin ? 'Admin' : 'Viewer'}</div>
               </div>
+              <button
+                onClick={() => setOpen(false)}
+                aria-label="Close"
+                className="w-11 h-11 -mr-2 shrink-0 flex items-center justify-center rounded-full text-zinc-400 active:bg-zinc-800"
+              >
+                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
             </div>
             <ul className="py-1">
               {isAdmin && (
@@ -73,6 +82,14 @@ export function MobileAccountButton() {
               )}
               <SheetItem label="Sign out / switch profile" onClick={signOut} danger />
             </ul>
+            <div className="px-4 pt-1 pb-2 border-t border-zinc-800">
+              <button
+                onClick={() => setOpen(false)}
+                className="w-full mt-2 py-3 rounded-xl bg-zinc-800 text-[15px] font-medium text-zinc-200 active:bg-zinc-700"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </>
       )}
