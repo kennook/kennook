@@ -6,6 +6,7 @@ import { windowShuffleSeed } from '@/lib/shuffle-salt';
 import { usePageState } from '@/lib/url-state';
 import { usePreference } from '@/lib/preferences';
 import { useSync, useSyncEvent } from '@/lib/sync';
+import { getDeviceId } from '@/lib/device-id';
 import { Screensaver, preloadScreensaverInBackground } from '@/components/Screensaver';
 import type { MediaItemDto } from '@/components/MediaGrid';
 import { LibrarySwitcher } from '@/components/LibrarySwitcher';
@@ -218,6 +219,13 @@ export function MobileApp() {
   const config = trpc.config.list.useQuery(undefined, { staleTime: 30_000 });
   const screensaverEnabled =
     config.data?.find((c) => c.key === 'screensaver.enabled')?.value ?? true;
+  // `screensaver.lockToOrigin`: only the device that started it may dismiss it.
+  // A phone can't start one, so with the lock on it can only show the unlock-
+  // less overlay — same rule as desktop (HomeClient), including "owner unknown
+  // (legacy session) → allow".
+  const screensaverLockToOrigin =
+    config.data?.find((c) => c.key === 'screensaver.lockToOrigin')?.value ?? false;
+  const [screensaverOwner, setScreensaverOwner] = useState<string | null>(null);
   useSyncEvent('config.changed', () => {
     void trpcUtils.config.list.invalidate();
     void trpcUtils.config.screensaverLook.invalidate();
@@ -228,7 +236,11 @@ export function MobileApp() {
   // config so a disabled screensaver can never blank the phone.
   useSyncEvent('screensaver', (e) => {
     setScreensaverOpen(e.open && screensaverEnabled);
+    if (!e.open) setScreensaverOwner(null);
+    else if (e.owner !== undefined && e.owner !== null) setScreensaverOwner(e.owner);
   });
+  const canDismissScreensaver =
+    !screensaverLockToOrigin || !screensaverOwner || screensaverOwner === getDeviceId();
 
   // Exiting (after unlock) turns the wall off everywhere, same as desktop.
   const dismissScreensaver = () => {
@@ -242,8 +254,11 @@ export function MobileApp() {
     let cancelled = false;
     fetch('/api/sync/state', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { screensaver?: boolean } | null) => {
-        if (!cancelled && d?.screensaver && screensaverEnabled) setScreensaverOpen(true);
+      .then((d: { screensaver?: boolean; screensaverOwner?: string | null } | null) => {
+        if (!cancelled && d?.screensaver && screensaverEnabled) {
+          setScreensaverOpen(true);
+          setScreensaverOwner(d.screensaverOwner ?? null);
+        }
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -816,7 +831,7 @@ export function MobileApp() {
         />
       )}
 
-      <Screensaver open={screensaverOpen} onExit={dismissScreensaver} />
+      <Screensaver open={screensaverOpen} onExit={dismissScreensaver} canDismiss={canDismissScreensaver} />
     </div>
   );
 }
