@@ -55,6 +55,17 @@ export const CONFIG_SCHEMA: ConfigItem[] = [
     default: false,
   },
   {
+    key: 'videoHealth.autoRepair',
+    label: 'Repair broken videos automatically',
+    description:
+      'When a video fails to play, KenNook diagnoses it right away. Temporary ' +
+      'errors are cleared and unplayable files are excluded either way. With ' +
+      'this on, fixable files (incomplete downloads, damaged or unsupported ' +
+      'video) are also repaired in the background; the original is kept in ' +
+      '.kennook-originals on the same drive. Off → they wait in Admin → Video health.',
+    default: true,
+  },
+  {
     key: 'auth.anonymousViewing',
     label: 'Anonymous viewing',
     description:

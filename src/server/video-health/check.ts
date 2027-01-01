@@ -182,5 +182,6 @@ export async function checkItemHealth(sqlite: DatabaseSync, it: HealthItem): Pro
   return r;
 }
 
-/** Statuses nothing can fix — safe to hide automatically. */
-export const UNRECOVERABLE: ReadonlySet<HealthStatus> = new Set(['broken']);
+/** Statuses nothing can fix — safe to hide automatically (after a re-check).
+ *  `missing` means the drive is there but the file isn't. */
+export const UNRECOVERABLE: ReadonlySet<HealthStatus> = new Set(['broken', 'missing']);

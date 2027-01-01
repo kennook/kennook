@@ -8,7 +8,8 @@
 
 import { getRawSqlite } from '@/db/client';
 import { DEFAULT_LIBRARY_SLUG, resolveLibrary } from '@/server/libraries';
-import { checkItemHealth, type HealthItem } from '@/server/video-health/check';
+import type { HealthItem } from '@/server/video-health/check';
+import { diagnoseAndSettle, queueRepairs } from '@/server/video-health/policy';
 import { emitProgress } from './progress';
 import { installGracefulStop, shouldStop } from './graceful-stop';
 import { matchStorageArg, storageClause } from './storage-arg';
@@ -48,6 +49,7 @@ async function main() {
   console.log(`Checking ${rows.length} video${rows.length === 1 ? '' : 's'} in "${library.name}" (${library.slug})`);
   const counts: Record<string, number> = {};
   let offline = 0;
+  const toRepair: number[] = [];
   for (let i = 0; i < rows.length; i++) {
     if (shouldStop()) { console.log('\n[paused] stopping — progress saved.'); break; }
     const it = rows[i];
@@ -57,13 +59,20 @@ async function main() {
       currentItem: it.uuid, currentItemKind: 'uuid', currentItemLibrary: library.slug,
     });
     try {
-      const r = await checkItemHealth(sqlite, it);
+      // Same follow-through as a live playback failure: clear the fine ones,
+      // exclude the unplayable, collect the fixable for one repair job.
+      const { outcome, result: r } = await diagnoseAndSettle(sqlite, library.slug, it);
       if (!r) { offline++; continue; }
       counts[r.status] = (counts[r.status] ?? 0) + 1;
-      if (r.status !== 'ok') console.log(`${r.status.padEnd(11)} ${it.path} — ${r.detail}`);
+      if (outcome === 'repair') toRepair.push(it.id);
+      if (r.status !== 'ok') console.log(`${r.status.padEnd(11)} ${it.path} — ${r.detail}${outcome === 'excluded' ? ' (excluded)' : ''}`);
     } catch (e) {
       console.log(`✗ ${it.path}: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+  if (toRepair.length) {
+    const job = queueRepairs(library.slug, toRepair);
+    if (job != null) console.log(`Queued repair job #${job} for ${toRepair.length} fixable video${toRepair.length === 1 ? '' : 's'}.`);
   }
   console.log(`\nDone: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing checked'}${offline ? `, ${offline} skipped (drive offline)` : ''}. See Admin → Video health.`);
 }

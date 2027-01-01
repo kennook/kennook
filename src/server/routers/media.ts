@@ -1303,10 +1303,11 @@ export const mediaRouter = router({
 
       const count = (item.fail_count ?? 0) + 1;
       const now = Date.now();
-      // A file the health check found playable keeps its place: the failures
-      // were transient (network, restart, cold drive). It shows up under
-      // Admin → Video health instead of silently disappearing.
-      const autoExcluded = count >= AUTO_EXCLUDE_FAILS && item.health_status !== 'ok';
+      // Videos: the health check decides (triagePlaybackFailure, below) —
+      // temporary errors are cleared, unplayable files excluded, fixable ones
+      // repaired — so a count never hides a file that could play or be fixed.
+      // Other kinds keep the count-based auto-exclude.
+      const autoExcluded = item.kind !== 'video' && count >= AUTO_EXCLUDE_FAILS;
       sqlite.prepare(
         `UPDATE media_items
             SET fail_count = ?, ${autoExcluded ? 'deleted_at = ?, ' : ''}updated_at = ?
@@ -1323,8 +1324,8 @@ export const mediaRouter = router({
           event: { type: 'item.excluded', librarySlug: slug, uuid: input.uuid },
         });
       }
-      // Work out why in the background (and exclude at once if unrecoverable).
-      if (!autoExcluded && item.kind === 'video') triagePlaybackFailure(slug, item.id);
+      // Diagnose it now, in the background, and act on the result.
+      if (item.kind === 'video') triagePlaybackFailure(slug, item.id);
       return { count, autoExcluded };
     }),
 

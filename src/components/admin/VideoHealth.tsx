@@ -5,19 +5,22 @@ import { trpc } from '@/lib/trpc-client';
 import { useAdminJob, type AdminJobLite } from './useAdminJob';
 
 /**
- * Admin → Video health. Videos that failed to play, sorted by what the health
- * check found, with the fix that applies to each group.
+ * Admin → Video health. Videos that fail to play are diagnosed automatically
+ * (server/video-health/triage.ts): temporary errors clear themselves,
+ * unplayable files are excluded, fixable ones are repaired (toggle). This page
+ * shows only what's left for a person, plus the history (excluded, repaired).
+ *
+ * Bulk actions apply to the checked rows only — nothing acts on "everything"
+ * implicitly. The header checkbox selects the loaded rows; "Select all N"
+ * extends it to the whole tab.
  */
 
-type Tab = 'unchecked' | 'repair' | 'unplayable' | 'transient' | 'excluded' | 'repaired';
+type Tab = 'review' | 'excluded' | 'repaired';
 
 const TABS: Array<{ id: Tab; label: string; blurb: string }> = [
-  { id: 'unchecked', label: 'Not checked yet', blurb: 'Failed to play at least once but not diagnosed yet. Run a check to sort them.' },
-  { id: 'repair', label: 'Can be repaired', blurb: 'Incomplete downloads get a lossless rewrap (plays cleanly up to where the data ends); damaged or unsupported videos get re-encoded. The original is kept in .kennook-originals on the same drive and can be restored.' },
-  { id: 'unplayable', label: 'Unplayable', blurb: 'Nothing decodes, or the file is gone. Nothing to repair. Broken files are excluded automatically when they fail to play.' },
-  { id: 'transient', label: 'File is fine', blurb: 'These decode cleanly start to end, so the failures were transient (network, a server restart, a sleeping drive). Clearing resets their failure count.' },
-  { id: 'excluded', label: 'Excluded', blurb: 'Hidden after failing to play. Restore brings them back with a clean slate.' },
-  { id: 'repaired', label: 'Repaired', blurb: 'Videos KenNook repaired. Restore original swaps the original file back.' },
+  { id: 'review', label: 'Needs review', blurb: 'Videos the automatic check couldn’t settle: not diagnosed yet, fixable but not repaired, or unplayable. Watch one to judge for yourself: if it plays, mark it fine.' },
+  { id: 'excluded', label: 'Excluded', blurb: 'Hidden after failing to play. Files stay on disk. Restore brings them back with a clean slate.' },
+  { id: 'repaired', label: 'Repaired', blurb: 'Videos KenNook rewrote so they play. The original is kept in .kennook-originals on the same drive; Restore original swaps it back.' },
 ];
 
 const STATUS_TONE: Record<string, string> = {
@@ -29,7 +32,7 @@ const STATUS_TONE: Record<string, string> = {
   missing: 'bg-rose-900/60 text-rose-200',
 };
 const STATUS_LABEL: Record<string, string> = {
-  ok: 'plays fine', damaged: 'damaged', truncated: 'incomplete', unsupported: 'unsupported format', broken: 'broken', missing: 'missing',
+  ok: 'plays fine', damaged: 'damaged · fixable', truncated: 'incomplete · fixable', unsupported: 'unsupported format · fixable', broken: 'unplayable', missing: 'file missing',
 };
 
 const fmtDur = (ms: number | null) => {
@@ -41,6 +44,7 @@ const fmtDur = (ms: number | null) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 };
 const fmtSize = (b: number | null) => (!b ? '' : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 interface Confirm { title: string; body: string[]; action: string; tone: 'danger' | 'normal'; run: () => Promise<void> }
 
@@ -49,7 +53,7 @@ export function VideoHealth() {
   const current = trpc.library.current.useQuery();
   const [slug, setSlug] = useState<string | null>(null);
   const librarySlug = slug ?? current.data?.slug ?? null;
-  const [tab, setTab] = useState<Tab>('unchecked');
+  const [tab, setTab] = useState<Tab>('review');
   const [limit, setLimit] = useState(100);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -61,8 +65,11 @@ export function VideoHealth() {
   const utils = trpc.useUtils();
   const summary = trpc.health.summary.useQuery(q, { enabled });
   const list = trpc.health.list.useQuery({ ...q, tab, limit }, { enabled });
+  const config = trpc.config.list.useQuery();
+  const setConfig = trpc.config.set.useMutation({ onSuccess: () => void utils.config.list.invalidate() });
+  const autoRepair = config.data?.find((c) => c.key === 'videoHealth.autoRepair')?.value ?? true;
   const refresh = () => { void utils.health.invalidate(); };
-  const clear = trpc.health.clearErrors.useMutation({ onSuccess: refresh });
+  const markFine = trpc.health.markFine.useMutation({ onSuccess: refresh });
   const exclude = trpc.health.exclude.useMutation({ onSuccess: refresh });
   const restore = trpc.health.restore.useMutation({ onSuccess: refresh });
   const restoreOrig = trpc.health.restoreOriginal.useMutation({ onSuccess: refresh });
@@ -70,7 +77,7 @@ export function VideoHealth() {
   const repairJob = useAdminJob('health:repair', librarySlug, refresh);
   const busy = isActive(checkJob.job) || isActive(repairJob.job);
 
-  // Auto-select the first tab that has anything in it, once.
+  // Open on the first tab that has anything in it, once.
   const [autoTab, setAutoTab] = useState(true);
   useEffect(() => {
     if (!autoTab || !summary.data) return;
@@ -82,9 +89,11 @@ export function VideoHealth() {
 
   const rows = list.data?.rows ?? [];
   const total = list.data?.total ?? 0;
-  const allIds = async () => utils.health.ids.fetch({ ...q, tab });
-  const target = async () => (selected.size ? [...selected] : await allIds());
-  const scopeLabel = (n: number) => (selected.size ? `${n} selected` : `all ${n}`);
+  const unchecked = summary.data?.unchecked ?? 0;
+  const ids = [...selected];
+  const n = ids.length;
+  const allLoadedSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
+  const someSelected = n > 0 && !allLoadedSelected;
 
   const enqueue = async (command: 'health:check' | 'health:repair', args: Record<string, string>) => {
     const res = await fetch('/api/admin/jobs', {
@@ -95,65 +104,61 @@ export function VideoHealth() {
     (command === 'health:check' ? checkJob : repairJob).poke();
   };
 
-  const n = selected.size || total;
-  const actions: Array<{ label: string; show: boolean; confirm: () => Confirm }> = [
+  const confirmCheck = (list: number[]): Confirm => ({
+    title: `Diagnose ${plural(list.length, 'video')}?`,
+    body: ['Decodes samples from each file to find out why it won’t play. Read-only; about a second per video.',
+      'Files that turn out fine are cleared and unplayable ones excluded. ' + (autoRepair
+        ? 'Fixable ones are then repaired in the background (re-encoding can take minutes per video).'
+        : 'Fixable ones stay here for you to repair.')],
+    action: 'Diagnose', tone: 'normal',
+    run: async () => { await enqueue('health:check', { ids: list.join(',') }); setNotice('Diagnosis started.'); },
+  });
+  const confirmFine = (list: number[]): Confirm => ({
+    title: list.length === 1 ? 'Mark this video as playing fine?' : `Mark ${plural(list.length, 'video')} as playing fine?`,
+    body: ['Clears the failure count and the diagnosis' + (tab === 'excluded' ? ', and brings it back everywhere.' : '.'),
+      'If it fails to play again, KenNook checks it again automatically.'],
+    action: 'Plays fine', tone: 'normal',
+    run: async () => { const r = await markFine.mutateAsync({ ...q, ids: list }); setNotice(`Marked ${plural(r.changed, 'video')} as fine.`); },
+  });
+
+  const actions: Array<{ label: string; show: boolean; heavy?: boolean; confirm: () => Confirm }> = [
+    { label: 'Diagnose', show: tab === 'review', heavy: true, confirm: () => confirmCheck(ids) },
     {
-      label: tab === 'unchecked' ? `Check ${scopeLabel(n)}` : `Re-check ${scopeLabel(n)}`,
-      show: tab !== 'repaired',
+      label: 'Repair', show: tab === 'review', heavy: true,
       confirm: () => ({
-        title: `Check ${n} video${n === 1 ? '' : 's'}?`,
-        body: ['Decodes samples from each file to find out why it won’t play. Read-only; about a second per video.'],
-        action: 'Check', tone: 'normal',
-        run: async () => { await enqueue('health:check', { ids: (await target()).join(',') }); setNotice('Check started.'); },
-      }),
-    },
-    {
-      label: `Repair ${scopeLabel(n)}`,
-      show: tab === 'repair',
-      confirm: () => ({
-        title: `Repair ${n} video${n === 1 ? '' : 's'}?`,
+        title: `Repair ${plural(n, 'video')}?`,
         body: [
-          'Incomplete files are rewrapped losslessly (seconds each); damaged or unsupported ones are re-encoded to H.264 (minutes each, CPU-heavy).',
+          'Incomplete files are rewrapped losslessly (seconds each); damaged or unsupported ones are re-encoded to H.264 (minutes each, CPU-heavy). Videos that can’t be repaired are skipped.',
           'Each repaired file is checked before it replaces the original. Originals move to .kennook-originals on the same drive, and Restore original puts them back.',
-          'Needs free space on the drive about the size of each file.',
         ],
         action: 'Repair', tone: 'normal',
-        run: async () => { await enqueue('health:repair', { ids: (await target()).join(',') }); setNotice('Repair started.'); },
+        run: async () => { await enqueue('health:repair', { ids: ids.join(',') }); setNotice('Repair started.'); },
       }),
     },
+    { label: 'Plays fine', show: tab !== 'repaired', confirm: () => confirmFine(ids) },
     {
-      label: `Clear errors (${scopeLabel(n)})`,
-      show: tab === 'transient',
+      label: 'Exclude', show: tab === 'review',
       confirm: () => ({
-        title: `Clear errors on ${n} video${n === 1 ? '' : 's'}?`,
-        body: ['Their files decode cleanly, so this just resets the failure count.'],
-        action: 'Clear', tone: 'normal',
-        run: async () => { const r = await clear.mutateAsync({ ...q, ids: await target() }); setNotice(`Cleared ${r.changed}.`); },
-      }),
-    },
-    {
-      label: `Exclude ${scopeLabel(n)}`,
-      show: tab === 'repair' || tab === 'unplayable' || tab === 'unchecked',
-      confirm: () => ({
-        title: `Exclude ${n} video${n === 1 ? '' : 's'}?`,
+        title: `Exclude ${plural(n, 'video')}?`,
         body: ['They disappear from every view and search. Files stay on disk, and you can restore them from the Excluded tab.'],
         action: 'Exclude', tone: 'danger',
-        run: async () => { await exclude.mutateAsync({ ...q, ids: await target() }); setNotice(`Excluded ${n}.`); },
+        run: async () => { await exclude.mutateAsync({ ...q, ids }); setNotice(`Excluded ${plural(n, 'video')}.`); },
       }),
     },
     {
-      label: `Restore ${scopeLabel(n)}`,
-      show: tab === 'excluded',
+      label: 'Restore', show: tab === 'excluded',
       confirm: () => ({
-        title: `Restore ${n} video${n === 1 ? '' : 's'}?`,
-        body: ['They come back everywhere with their failure count reset.'],
+        title: `Restore ${plural(n, 'video')}?`,
+        body: ['They come back everywhere with their failure count reset. The diagnosis is kept.'],
         action: 'Restore', tone: 'normal',
-        run: async () => { const r = await restore.mutateAsync({ ...q, ids: await target() }); setNotice(`Restored ${r.changed}.`); },
+        run: async () => { const r = await restore.mutateAsync({ ...q, ids }); setNotice(`Restored ${plural(r.changed, 'video')}.`); },
       }),
     },
   ];
 
   const toggle = (id: number) => setSelected((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
+  const toggleAll = () => setSelected(allLoadedSelected ? new Set() : new Set(rows.map((r) => r.id)));
+  const selectEverything = async () => setSelected(new Set(await utils.health.ids.fetch({ ...q, tab })));
 
   return (
     <div className="space-y-5">
@@ -168,9 +173,39 @@ export function VideoHealth() {
             {(libs.data ?? []).map((l) => <option key={l.slug} value={l.slug}>{l.name}</option>)}
           </select>
         </label>
-        <JobLine job={checkJob.job} verb="Checking" onStop={(id) => void cancel(id, checkJob.poke)} />
+        <JobLine job={checkJob.job} verb="Diagnosing" onStop={(id) => void cancel(id, checkJob.poke)} />
         <JobLine job={repairJob.job} verb="Repairing" onStop={(id) => void cancel(id, repairJob.poke)} />
       </div>
+
+      <div className="rounded-lg bg-zinc-900/60 ring-1 ring-zinc-800 px-4 py-3 text-sm text-zinc-400 space-y-2">
+        <p>
+          When a video fails to play, the player skips it and KenNook diagnoses the file right away.
+          Temporary errors are cleared and unplayable files are excluded on their own.
+        </p>
+        <label className="flex items-center gap-2 text-zinc-300">
+          <input
+            type="checkbox"
+            checked={autoRepair}
+            disabled={!config.data || setConfig.isPending}
+            onChange={(e) => setConfig.mutate({ key: 'videoHealth.autoRepair', value: e.target.checked })}
+          />
+          Repair fixable videos automatically
+          <span className="text-zinc-500">(originals are kept and can be restored)</span>
+        </label>
+      </div>
+
+      {unchecked > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-950/40 ring-1 ring-amber-900 px-4 py-2.5 text-sm text-amber-200">
+          <span>{plural(unchecked, 'video')} failed before automatic diagnosis existed (or while a drive was offline).</span>
+          <button
+            onClick={async () => setConfirm(confirmCheck(await utils.health.ids.fetch({ ...q, tab: 'unchecked' })))}
+            disabled={busy}
+            className="ml-auto px-3 py-1 rounded bg-amber-800/70 hover:bg-amber-700/70 text-amber-50 disabled:opacity-50"
+          >
+            Diagnose {unchecked}
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className="flex items-center gap-3 rounded-lg bg-emerald-950/60 ring-1 ring-emerald-800 px-3 py-2 text-sm text-emerald-200">
@@ -194,37 +229,54 @@ export function VideoHealth() {
 
       <p className="text-sm text-zinc-500">{TABS.find((t) => t.id === tab)?.blurb}</p>
 
-      {total > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {actions.filter((a) => a.show).map((a) => (
-            <button
-              key={a.label}
-              onClick={() => setConfirm(a.confirm())}
-              disabled={busy && (a.label.startsWith('Repair') || a.label.includes('heck'))}
-              className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 disabled:opacity-50"
-            >
-              {a.label}
-            </button>
-          ))}
-          {selected.size > 0 && (
-            <button onClick={() => setSelected(new Set())} className="px-2 py-1.5 text-sm text-zinc-400 hover:text-zinc-200">Clear selection</button>
-          )}
-        </div>
-      )}
-
       {list.isLoading && <p className="text-sm text-zinc-500">Loading…</p>}
       {!list.isLoading && total === 0 && <p className="text-sm text-zinc-500">Nothing here.</p>}
 
       {rows.length > 0 && (
         <div className="rounded-xl ring-1 ring-zinc-800 divide-y divide-zinc-800">
+          {tab !== 'repaired' && (
+            <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 px-3 py-2 bg-zinc-950/95 rounded-t-xl">
+              <label className="flex items-center gap-2 text-sm text-zinc-300 mr-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allLoadedSelected}
+                  ref={(el) => { if (el) el.indeterminate = someSelected; }}
+                  onChange={toggleAll}
+                  aria-label={allLoadedSelected ? 'Uncheck all' : 'Check all'}
+                />
+                {n ? `${n} selected` : 'Select all'}
+              </label>
+              {allLoadedSelected && total > rows.length && n < total && (
+                <button onClick={() => void selectEverything()} className="text-sm text-sky-400 hover:text-sky-300 mr-2">
+                  Select all {total}
+                </button>
+              )}
+              {actions.filter((a) => a.show).map((a) => (
+                <button
+                  key={a.label}
+                  onClick={() => setConfirm(a.confirm())}
+                  disabled={!n || (busy && a.heavy)}
+                  title={!n ? 'Check some videos first' : undefined}
+                  className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 disabled:opacity-40 disabled:hover:bg-zinc-800"
+                >
+                  {a.label}
+                </button>
+              ))}
+              {n > 0 && (
+                <button onClick={() => setSelected(new Set())} className="ml-auto px-2 py-1 text-sm text-zinc-400 hover:text-zinc-200">Uncheck all</button>
+              )}
+            </div>
+          )}
           {rows.map((r) => (
             <div key={r.id} className="px-3 py-2">
               <div className="flex items-center gap-3">
-                <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.filename}`} />
+                {tab !== 'repaired' && (
+                  <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.filename}`} />
+                )}
                 <button
                   onClick={() => setPlaying((p) => (p === r.uuid ? null : r.uuid))}
                   className="shrink-0 w-24 aspect-video bg-black rounded overflow-hidden"
-                  title="Play here"
+                  title="Watch here"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={`/api/thumbnails/${encodeURIComponent(r.uuid)}?lib=${encodeURIComponent(librarySlug ?? '')}`} alt="" loading="lazy" className="w-full h-full object-cover" />
@@ -240,14 +292,14 @@ export function VideoHealth() {
                         {STATUS_LABEL[r.health_status] ?? r.health_status}
                       </span>
                     )}
-                    <span className="text-zinc-400">{r.health_detail ?? 'Not checked yet'}</span>
+                    <span className="text-zinc-400">{r.health_detail ?? 'Not diagnosed yet'}</span>
                   </div>
                 </div>
                 <div className="shrink-0 text-right text-xs text-zinc-500">
-                  <div>{r.fail_count} failed play{r.fail_count === 1 ? '' : 's'}</div>
+                  {r.fail_count > 0 && <div>{r.fail_count} failed play{r.fail_count === 1 ? '' : 's'}</div>}
                   {r.health_checked_at && <div>checked {new Date(r.health_checked_at).toLocaleDateString()}</div>}
                 </div>
-                {tab === 'repaired' && (
+                {tab === 'repaired' ? (
                   <button
                     onClick={() => setConfirm({
                       title: 'Restore the original file?',
@@ -258,6 +310,14 @@ export function VideoHealth() {
                     className="shrink-0 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200"
                   >
                     Restore original
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setConfirm(confirmFine([r.id]))}
+                    className="shrink-0 px-2 py-1 rounded bg-zinc-800 hover:bg-emerald-900/60 text-xs text-zinc-200"
+                    title="You watched it and it plays: clear its errors"
+                  >
+                    Plays fine
                   </button>
                 )}
               </div>

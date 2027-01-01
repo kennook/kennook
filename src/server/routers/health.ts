@@ -5,25 +5,30 @@ import { publishToAll } from '@/server/sync-broker';
 import { restoreOriginal } from '@/server/video-health/repair';
 
 /**
- * Admin → Video health. Videos that failed to play, grouped by what the
- * health check found (src/server/video-health/), with actions to clear,
- * exclude, restore or undo a repair. Checks and repairs themselves run as
- * admin jobs (health:check / health:repair) so they survive navigation and
- * show progress.
+ * Admin → Video health. Failed videos are diagnosed automatically when they
+ * fail (video-health/triage.ts): temporary errors clear themselves, unplayable
+ * files are excluded, fixable ones are repaired. What's left needs a person:
+ *
+ *   review    — not diagnosed yet (failures from before auto-triage, or a
+ *               drive that was offline), fixable but not repaired (auto-repair
+ *               off, or the repair failed), or unplayable but still visible.
+ *   excluded  — hidden after failing (not merged-away duplicates).
+ *   repaired  — KenNook rewrote the file; the original can be restored.
+ *
+ * Checks and repairs run as admin jobs (health:check / health:repair) so they
+ * survive navigation and show progress.
  */
 
-const TABS = ['unchecked', 'repair', 'unplayable', 'transient', 'excluded', 'repaired'] as const;
+const TABS = ['review', 'excluded', 'repaired'] as const;
 type Tab = typeof TABS[number];
 
 // Merged-away duplicates are excluded too, but they're not "errors".
 const NOT_MERGED = `m.id NOT IN (SELECT dropped_id FROM media_merges WHERE undone_at IS NULL)`;
 const BAD = `('damaged','truncated','unsupported','broken','missing')`;
+const UNCHECKED = `m.deleted_at IS NULL AND m.fail_count > 0 AND m.health_checked_at IS NULL`;
 
 const WHERE: Record<Tab, string> = {
-  unchecked: `m.deleted_at IS NULL AND m.fail_count > 0 AND m.health_checked_at IS NULL`,
-  repair: `m.deleted_at IS NULL AND m.health_status IN ('damaged','truncated','unsupported')`,
-  unplayable: `m.deleted_at IS NULL AND m.health_status IN ('broken','missing')`,
-  transient: `m.deleted_at IS NULL AND m.health_status = 'ok' AND m.fail_count > 0`,
+  review: `m.deleted_at IS NULL AND (m.health_status IN ${BAD} OR (m.fail_count > 0 AND m.health_checked_at IS NULL))`,
   excluded: `m.deleted_at IS NOT NULL AND (m.fail_count > 0 OR m.health_status IN ${BAD}) AND ${NOT_MERGED}`,
   repaired: `m.id IN (SELECT media_item_id FROM media_repairs WHERE restored_at IS NULL)`,
 };
@@ -39,10 +44,11 @@ function idList(sqlite: ReturnType<typeof getRawSqlite>, list: number[]) {
 export const healthRouter = router({
   summary: adminProcedure.input(lib).query(({ input }) => {
     const sqlite = getRawSqlite(input.librarySlug);
-    const out = {} as Record<Tab, number>;
-    for (const t of TABS) {
-      out[t] = (sqlite.prepare(`SELECT COUNT(*) AS n FROM media_items m WHERE m.kind = 'video' AND ${WHERE[t]}`).get() as { n: number }).n;
-    }
+    const count = (where: string) =>
+      (sqlite.prepare(`SELECT COUNT(*) AS n FROM media_items m WHERE m.kind = 'video' AND ${where}`).get() as { n: number }).n;
+    const out = {} as Record<Tab, number> & { unchecked: number };
+    for (const t of TABS) out[t] = count(WHERE[t]);
+    out.unchecked = count(UNCHECKED);
     return out;
   }),
 
@@ -70,16 +76,27 @@ export const healthRouter = router({
       return { total, rows };
     }),
 
-  /** Every id in a tab (for "… all" actions). */
-  ids: adminProcedure.input(lib.extend({ tab: z.enum(TABS) })).query(({ input }) => {
+  /** Every id in a tab (for "Select all N"), or the undiagnosed ones. */
+  ids: adminProcedure.input(lib.extend({ tab: z.enum([...TABS, 'unchecked']) })).query(({ input }) => {
     const sqlite = getRawSqlite(input.librarySlug);
-    return (sqlite.prepare(`SELECT m.id FROM media_items m WHERE m.kind = 'video' AND ${WHERE[input.tab]} ORDER BY m.id`).all() as Array<{ id: number }>).map((r) => r.id);
+    const where = input.tab === 'unchecked' ? UNCHECKED : WHERE[input.tab];
+    return (sqlite.prepare(`SELECT m.id FROM media_items m WHERE m.kind = 'video' AND ${where} ORDER BY m.id`).all() as Array<{ id: number }>).map((r) => r.id);
   }),
 
-  /** The file plays fine: forget its failures. */
-  clearErrors: adminProcedure.input(lib.extend({ ids })).mutation(({ input }) => {
+  /**
+   * An admin watched it and it plays fine: forget its failures and diagnosis,
+   * and bring it back if it was excluded. A later real failure re-triggers the
+   * automatic check.
+   */
+  markFine: adminProcedure.input(lib.extend({ ids })).mutation(({ input }) => {
     const sqlite = getRawSqlite(input.librarySlug);
-    const r = sqlite.prepare(`UPDATE media_items SET fail_count = 0 WHERE id IN (${input.ids.map(() => '?').join(',')})`).run(...input.ids);
+    const now = Date.now();
+    const r = sqlite.prepare(`
+      UPDATE media_items
+         SET fail_count = 0, health_status = 'ok', health_detail = 'Marked as playing fine by an admin',
+             health_checked_at = ?, deleted_at = NULL, updated_at = ?
+       WHERE id IN (${input.ids.map(() => '?').join(',')})
+    `).run(now, now, ...input.ids);
     return { changed: Number(r.changes) };
   }),
 

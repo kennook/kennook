@@ -1,13 +1,15 @@
 import { getRawSqlite } from '@/db/client';
-import { publishToAll } from '@/server/sync-broker';
-import { checkItemHealth, UNRECOVERABLE, type HealthItem } from './check';
+import { ensureRunnerStarted } from '@/server/admin/job-runner';
+import type { HealthItem } from './check';
+import { diagnoseAndSettle, queueRepairs } from './policy';
 
 /**
- * A video just failed to play somewhere: find out why, in the background.
+ * A video just failed to play somewhere (the player has already skipped it):
+ * diagnose it right away, in the background, and act on the result (see
+ * policy.ts) so an admin only sees what truly needs a decision.
+ *
  * One check at a time (ffmpeg on a spinning drive), at most once per item per
- * RECHECK_MS. Unrecoverable files (nothing decodes) are excluded right away
- * instead of waiting for five failures; files that turn out fine are left
- * alone — the failure was transient (network, restart, cold drive).
+ * RECHECK_MS.
  */
 const RECHECK_MS = 10 * 60_000;
 const queue: Array<{ slug: string; id: number }> = [];
@@ -37,18 +39,9 @@ async function drain() {
         const it = sqlite.prepare(`SELECT id, uuid, path, storage_location_id FROM media_items WHERE id = ? AND kind = 'video' AND deleted_at IS NULL`)
           .get(id) as HealthItem | undefined;
         if (!it) continue;
-        let r = await checkItemHealth(sqlite, it);
-        // Make sure before hiding anything: a drive hiccup shouldn't cost a file.
-        if (r && UNRECOVERABLE.has(r.status)) {
-          await new Promise((res) => setTimeout(res, 5000));
-          r = await checkItemHealth(sqlite, it);
-        }
-        if (r && UNRECOVERABLE.has(r.status)) {
-          const now = Date.now();
-          sqlite.prepare('UPDATE media_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL').run(now, now, id);
-          publishToAll({ sessionId: 'server:autoexclude', event: { type: 'item.excluded', librarySlug: slug, uuid: it.uuid } });
-        }
-      } catch { /* best-effort */ }
+        const { outcome } = await diagnoseAndSettle(sqlite, slug, it);
+        if (outcome === 'repair' && queueRepairs(slug, [id]) != null) ensureRunnerStarted();
+      } catch { /* best-effort (ffmpeg missing, odd file…) */ }
     }
   } finally {
     running = false;
